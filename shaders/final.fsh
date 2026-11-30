@@ -1,37 +1,470 @@
 #version 450 compatibility
 #include "/lib/function.glsl"
+
 in vec2 texcoord;
-// final.fsh writes the screen backbuffer, not a second colortex output.
 layout(location = 0) out vec4 color;
 
-// Former composite12 ACES transform. This is applied before display gamma
-// in the existing final fullscreen pass, eliminating one full-screen
-// colortex0 round trip and a render-target transition.
-const mat3 LinearToACES = mat3(
-    0.59719, 0.07600, 0.02840,
-    0.35458, 0.90834, 0.13383,
-    0.04823, 0.01566, 0.83777
+// Camera path: Unreal-style Filmic curve.
+// This is a Filmic tone curve only: no GTA-style color grading, no LUT,
+// no added bloom, and no second camera-exposure operation.
+// Camera exposure is already applied upstream by composite9.
+// The -0.5 EV offset keeps 18% gray close to the previous Grafun ACES output.
+#if GRAFUN_VIEW_MODE == 0
+#ifndef GF_FILMIC_SLOPE
+#define GF_FILMIC_SLOPE 0.88
+#endif
+#ifndef GF_FILMIC_TOE
+#define GF_FILMIC_TOE 0.55
+#endif
+#ifndef GF_FILMIC_SHOULDER
+#define GF_FILMIC_SHOULDER 0.26
+#endif
+#ifndef GF_FILMIC_BLACK_CLIP
+#define GF_FILMIC_BLACK_CLIP 0.0
+#endif
+#ifndef GF_FILMIC_WHITE_CLIP
+#define GF_FILMIC_WHITE_CLIP 0.04
+#endif
+#ifndef GF_FILMIC_EXPOSURE_EV
+#define GF_FILMIC_EXPOSURE_EV -0.5
+#endif
+
+// Linear Rec.709/sRGB <-> ACES AP1 working primaries.
+// These transforms are part of the Filmic working-space conversion,
+// not a creative color grade.
+const mat3 gfLinearSRGBToAP1 = mat3(
+     0.6130974,  0.0701937,  0.0206156,
+     0.3395231,  0.9163539,  0.1095698,
+     0.0473795,  0.0134524,  0.8698146
 );
-const mat3 ACESToLinear = mat3(
-    1.60475, -0.10208, -0.00327,
-    -0.53108, 1.10813, -0.07276,
-    -0.07367, -0.00605, 1.07602
+const mat3 gfAP1ToLinearSRGB = mat3(
+     1.70505097, -0.13025637, -0.02400337,
+    -0.62179200,  1.14080469, -0.12896901,
+    -0.08325897, -0.01054832,  1.15297238
 );
-vec3 rrt_and_odt_fit(vec3 col){
-    vec3 a = col * (col + 0.0245786) - 0.000090537;
-    vec3 b = col * (0.983729 * col + 0.4329510) + 0.238081;
-    return a / b;
-}
-vec3 ACESFull(vec3 col){
-    col *= TONEMAP_GAIN;
-    vec3 aces = LinearToACES * col;
-    aces = rrt_and_odt_fit(aces);
-    return ACESToLinear * aces;
+
+float gfFilmicCurve(float x)
+{
+    if (x <= 0.0)
+        return 0.0;
+
+    const float slope = GF_FILMIC_SLOPE;
+    const float toe = GF_FILMIC_TOE;
+    const float shoulder = GF_FILMIC_SHOULDER;
+    const float blackClip = GF_FILMIC_BLACK_CLIP;
+    const float whiteClip = GF_FILMIC_WHITE_CLIP;
+
+    float toeScale = 1.0 + blackClip - toe;
+    float shoulderScale = 1.0 + whiteClip - shoulder;
+
+    // Preserve 18% linear gray as the curve's reference match.
+    const float inMatch = 0.18;
+    const float outMatch = 0.18;
+
+    float toeMatch;
+    if (toe > 0.8)
+    {
+        toeMatch = (1.0 - toe - outMatch) / slope
+                 + log2(inMatch) * 0.30102999566;
+    }
+    else
+    {
+        float bt = (outMatch + blackClip) / toeScale - 1.0;
+        bt = clamp(bt, -0.99999, 0.99999);
+        toeMatch = log2(inMatch) * 0.30102999566
+                 - 0.5 * log((1.0 + bt) / (1.0 - bt))
+                 * (toeScale / slope);
+    }
+
+    float straightMatch = (1.0 - toe) / slope - toeMatch;
+    float shoulderMatch = shoulder / slope - straightMatch;
+    float logColor = log2(max(x, 1e-8)) * 0.30102999566;
+
+    float straightColor = slope * (logColor + straightMatch);
+    float toeExp = clamp(
+        (-2.0 * slope / toeScale) * (logColor - toeMatch),
+        -80.0, 80.0
+    );
+    float shoulderExp = clamp(
+        (2.0 * slope / shoulderScale) * (logColor - shoulderMatch),
+        -80.0, 80.0
+    );
+
+    float toeColor = -blackClip
+                   + (2.0 * toeScale) / (1.0 + exp(toeExp));
+    float shoulderColor = (1.0 + whiteClip)
+                        - (2.0 * shoulderScale)
+                        / (1.0 + exp(shoulderExp));
+
+    float fromToe = (logColor < toeMatch) ? toeColor : straightColor;
+    float fromShoulder = (logColor > shoulderMatch)
+                       ? shoulderColor : straightColor;
+
+    float matchSpan = shoulderMatch - toeMatch;
+    float t = abs(matchSpan) > 1e-6
+            ? clamp((logColor - toeMatch) / matchSpan, 0.0, 1.0)
+            : 0.0;
+
+    if (shoulderMatch < toeMatch)
+        t = 1.0 - t;
+
+    // Smoothly join toe, linear section, and shoulder.
+    t = t * t * (3.0 - 2.0 * t);
+
+    return clamp(mix(fromToe, fromShoulder, t), 0.0, 1.0);
 }
 
+vec3 gfCameraFilmic(vec3 hdr)
+{
+    // Preserve upstream camera exposure; retain Grafun's TONEMAP_GAIN.
+    vec3 c = max(
+        hdr * (TONEMAP_GAIN * exp2(GF_FILMIC_EXPOSURE_EV)),
+        vec3(0.0)
+    );
+
+    // Evaluate the Filmic curve in AP1.
+    c = max(gfLinearSRGBToAP1 * c, vec3(0.0));
+    c = vec3(
+        gfFilmicCurve(c.r),
+        gfFilmicCurve(c.g),
+        gfFilmicCurve(c.b)
+    );
+
+    // Return linear display-primary RGB. No additional saturation grade.
+    return clamp(gfAP1ToLinearSRGB * c, vec3(0.0), vec3(1.0));
+}
+#endif
+
+
+#if GRAFUN_VIEW_MODE == 2
+// AgX analytical view transform (MIT-licensed GLSL implementation).
+// Input: linear BT.709 RGB. The AgX transform returns display-encoded BT.709;
+// decode it back to linear so Grafun's shared adjustments/output encoding remain
+// in the same place as the other camera tone mappers.
+vec3 gfAgXCurve3(vec3 v)
+{
+    const float threshold = 0.6060606060606061;
+    const float aUp = 69.86278913545539;
+    const float aDown = 59.507875;
+    const float bUp = 13.0 / 4.0;
+    const float bDown = 3.0;
+    const float cUp = -4.0 / 13.0;
+    const float cDown = -1.0 / 3.0;
+
+    vec3 mask = step(v, vec3(threshold));
+    vec3 a = mix(vec3(aUp), vec3(aDown), mask);
+    vec3 b = mix(vec3(bUp), vec3(bDown), mask);
+    vec3 c = mix(vec3(cUp), vec3(cDown), mask);
+    return 0.5 + ((-2.0 * threshold) + 2.0 * v)
+         * pow(1.0 + a * pow(abs(v - threshold), b), c);
+}
+
+vec3 gfAgXFitted(vec3 hdr)
+{
+    const float minEV = -12.473931188332413;
+    const float maxEV = 4.026068811667588;
+    const float dynamicRange = maxEV - minEV;
+
+    // BT.709 inset/outset matrices from the MIT-licensed minimal AgX GLSL port.
+    const mat3 agxMat = mat3(
+        0.8424010709504686, 0.04240107095046854, 0.04240107095046854,
+        0.07843650156180276, 0.8784365015618028, 0.07843650156180276,
+        0.0791624274877287, 0.0791624274877287, 0.8791624274877287
+    );
+    const mat3 agxMatInv = mat3(
+        1.1969986613119143, -0.053001338688085674, -0.053001338688085674,
+       -0.09804562695225345, 1.1519543730477466, -0.09804562695225345,
+       -0.09895303435966087, -0.09895303435966087, 1.151046965640339
+    );
+
+    // Avoid log2(0) and negative-channel artifacts before the inset transform.
+    vec3 c = max(hdr, vec3(2e-10));
+    c = agxMat * c;
+    vec3 logC = log2(max(c, vec3(2e-10))) / dynamicRange
+              - vec3(minEV / dynamicRange);
+    vec3 toneC = clamp(logC, vec3(0.0), vec3(1.0));
+    vec3 encoded = agxMatInv * gfAgXCurve3(toneC);
+
+    // The reference implementation returns BT.709 display-encoded values.
+    // Convert to linear RGB for Grafun's common post-tonemap adjustment stage.
+    return pow(max(encoded, vec3(0.0)), vec3(2.2));
+}
+#endif
+
+
+#if GRAFUN_VIEW_MODE == 1
+// ACES fitted tone mapper (Narkowicz approximation).
+// Input and output are linear display-primary RGB.
+vec3 gfACESFitted(vec3 hdr)
+{
+    vec3 x = max(hdr, vec3(0.0));
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+
+    return clamp(
+        (x * (a * x + b)) /
+        max(x * (c * x + d) + e, vec3(1e-8)),
+        vec3(0.0),
+        vec3(1.0)
+    );
+}
+#endif
+
+
+// -----------------------------------------------------------------------------
+// Shared basic post-processing: all tone-mapping modes use identical controls.
+// Exposure is shared by all tone-mapping modes.
+// -----------------------------------------------------------------------------
+vec3 gfApplySharedImageAdjustments(vec3 linearDisplayRGB)
+{
+    vec3 c = max(linearDisplayRGB, vec3(0.00));
+
+    // Temperature: warm <-> cool, applied as linear-light channel gains.
+    float warmGain = exp2(GRAFUN_IMAGE_TEMPERATURE * 0.20);
+    c *= vec3(warmGain, 1.00, 1.00 / warmGain);
+
+    // iPhone-style Tint: green <-> magenta, not HSV hue rotation.
+    // Positive values move toward magenta (R+B); negative values toward green.
+    // Apply in linear RGB as a white-balance gain and normalize the gains so
+    // a neutral gray keeps its luminance instead of becoming brighter/darker.
+    float tintGain = exp2(GRAFUN_IMAGE_TINT * 0.20);
+    vec3 tintGains = vec3(tintGain, 1.00 / tintGain, tintGain);
+    const vec3 tintLumaWeights = vec3(0.2126, 0.7152, 0.0722);
+    float neutralTintY = dot(tintGains, tintLumaWeights);
+    c *= tintGains / max(neutralTintY, 1e-6);
+
+    // Neutral at 1.00; preserve the existing linear 18% gray pivot.
+    c = vec3(0.18)
+      + (c - vec3(0.18)) * GRAFUN_IMAGE_CONTRAST;
+
+    return clamp(c, vec3(0.00), vec3(1.00));
+}
+
+// Perceptually stronger natural vibrance in display-encoded RGB.
+// HSV-style saturation remap preserves hue and peak brightness. Unlike the
+// previous 0.50 * weight multiplier, -3.00..3.00 is visually responsive.
+// A highly saturated color (S near 1) is naturally protected; gray stays gray.
+vec3 gfApplyNaturalVibrance(vec3 displayRGB)
+{
+    vec3 c = clamp(displayRGB, vec3(0.00), vec3(1.00));
+
+    // Exactly preserve the original image when the slider is neutral.
+    if (abs(GRAFUN_IMAGE_VIBRANCE) < 0.00001)
+        return c;
+
+    float high = max(c.r, max(c.g, c.b));
+    float low = min(c.r, min(c.g, c.b));
+    float chroma = high - low;
+
+    // Black and achromatic grays have no hue/chroma to adjust.
+    if (high <= 0.00001 || chroma <= 0.00001)
+        return c;
+
+    float saturation = clamp(chroma / high, 0.00, 1.00);
+    float strength = exp2(GRAFUN_IMAGE_VIBRANCE);
+
+    // Strength > 1 increases less-saturated colors strongly; near-maximal
+    // saturation approaches 1 asymptotically without changing the hue.
+    // Strength < 1 desaturates gradually. Both are symmetric around 0.00.
+    float adjustedSaturation = 1.00 - pow(
+        max(1.00 - saturation, 0.00), strength
+    );
+
+    float chromaScale = adjustedSaturation / max(saturation, 0.00001);
+    return clamp(vec3(high) - (vec3(high) - c) * chromaScale,
+                 vec3(0.00), vec3(1.00));
+}
+
+
+// Robust global hue rotation in display-encoded RGB.
+// GRAFUN_IMAGE_TINT: -1.0..1.0 maps to -180..+180 degrees.
+// The conversion is explicit by HSV sector: no negative RGB intermediates,
+// no signed modulo ambiguity, and neutral colors remain exactly unchanged.
+// Brightness is part of the unified display pipeline. Scene and all glow
+// contributions are combined in HDR before this function is evaluated.
+vec3 gfApplyBrightness(vec3 displayRGB)
+{
+    // The control UI works in display RGB, but luminance is a physical
+    // quantity and must be measured from linear-light Rec.709 values.
+    vec3 encoded = clamp(displayRGB, vec3(0.00), vec3(1.00));
+
+    if (abs(GRAFUN_IMAGE_BRIGHTNESS) < 0.00001)
+        return encoded;
+
+    vec3 linearRGB = pow(encoded, vec3(2.20));
+    const vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
+    float Y = clamp(dot(linearRGB, lumaWeights), 0.00, 1.00);
+
+    float exponent = exp2(-0.50 * GRAFUN_IMAGE_BRIGHTNESS);
+    float adjustedY = pow(max(Y, 1e-6), exponent);
+    float scale = adjustedY / max(Y, 1e-6);
+    vec3 adjusted = linearRGB * scale;
+
+    // Preserve chromaticity when the luminance lift would exceed display white.
+    float peak = max(adjusted.r, max(adjusted.g, adjusted.b));
+    if (peak > 1.00)
+    {
+        float chromaScale = clamp(
+            (1.00 - adjustedY) / max(peak - adjustedY, 1e-6),
+            0.00,
+            1.00
+        );
+        adjusted = vec3(adjustedY)
+                 + (adjusted - vec3(adjustedY)) * chromaScale;
+    }
+
+    adjusted = clamp(adjusted, vec3(0.00), vec3(1.00));
+    return pow(adjusted, vec3(1.00 / 2.20));
+}
+
+// Unified HDR-to-display pipeline. Bloom and sun/moon halo must already be
+// included in hdr before tone mapping and image adjustments.
+vec3 gfRenderDisplayRGB(vec3 hdr)
+{
+    hdr = max(hdr, vec3(0.00));
+
+#if GRAFUN_VIEW_MODE == 3
+    // HDR passthrough: preserve scene-linear values above 1.0.
+    // The common final output stage still applies the requested Gamma 2.2.
+    return hdr;
+#else
+    vec3 mapped;
+
+#if GRAFUN_VIEW_MODE == 4
+    // Digital Camera: preserve the existing sensor clamp and Knee calculation.
+#if GRAFUN_CAMERA_SENSOR_CLAMP
+    hdr = min(hdr, vec3(1.0));
+#endif
+    float kneeStart = clamp(GRAFUN_CAMERA_KNEE_START, 0.00, 1.00);
+    float kneeRange = max(1.0 - kneeStart, 0.0001);
+
+    // Method A: compress luminance, then scale RGB uniformly to preserve chromaticity.
+    float inputY = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+    float outputY = inputY;
+    if (inputY > kneeStart)
+    {
+        outputY = kneeStart + kneeRange *
+            (1.0 - exp(-(inputY - kneeStart) / kneeRange));
+    }
+    vec3 luminanceKnee = inputY > 0.000001
+        ? hdr * (outputY / inputY)
+        : hdr;
+
+    // Method B: compress each channel independently; channels below the knee stay unchanged.
+    vec3 kneeStartRGB = vec3(kneeStart);
+    vec3 kneeRangeRGB = vec3(kneeRange);
+    vec3 compressedRGB = kneeStartRGB + kneeRangeRGB *
+        (vec3(1.0) - exp(-(max(hdr, kneeStartRGB) - kneeStartRGB) / kneeRangeRGB));
+    vec3 channelKnee = mix(hdr, compressedRGB, greaterThan(hdr, kneeStartRGB));
+
+    // 0.00 = luminance method; 1.00 = per-channel method.
+    float kneeMix = clamp(GRAFUN_CAMERA_KNEE_MIX, 0.0, 1.0);
+    mapped = mix(luminanceKnee, channelKnee, kneeMix);
+#elif GRAFUN_VIEW_MODE == 0
+    mapped = gfCameraFilmic(hdr);
+#elif GRAFUN_VIEW_MODE == 1
+    mapped = gfACESFitted(hdr);
+#else // GRAFUN_VIEW_MODE == 2: AgX
+    mapped = gfAgXFitted(hdr);
+#endif
+
+    // All SDR view modes, including Digital Camera, now share the same
+    // linear-light temperature/tint/contrast stage and display-domain controls.
+    mapped = gfApplySharedImageAdjustments(mapped);
+    vec3 displayRGB = pow(
+        clamp(mapped, vec3(0.00), vec3(1.00)),
+        vec3(1.00 / 2.20)
+    );
+
+    displayRGB = gfApplyBrightness(displayRGB);
+    displayRGB = gfApplyNaturalVibrance(displayRGB);
+
+    // Return to linear-light RGB for sharpening and the single final Gamma stage.
+    return pow(
+        clamp(displayRGB, vec3(0.00), vec3(1.00)),
+        vec3(2.20)
+    );
+#endif // GRAFUN_VIEW_MODE != 3
+}
+
+// Recreate the exact same mip accumulation used by the original composite11.
+vec3 gfGetBloomHDR(vec2 uv)
+{
+#ifdef Bloom
+    vec3 bloomRGB = vec3(0.00);
+    int maxLod = int(log2(max(min(viewHeight, viewWidth), 1.00)));
+    // Bloom_Scatter controls both the overall Bloom intensity and the
+    // geometric attenuation across Mipmap levels: s, s^2, s^3, ...
+    float scatterWeight = Bloom_Scatter;
+
+    for (int i = 1; i <= maxLod; ++i)
+    {
+        bloomRGB += scatterWeight
+                  * texture2DLod(colortex6, uv, float(i)).rgb;
+        scatterWeight *= Bloom_Scatter;
+    }
+
+    return bloomRGB;
+#else
+    return vec3(0.00);
+#endif
+}
+
+// Fetch the complete HDR result at any UV. Bloom and sun/moon halo are
+// combined here so every subsequent operation treats them as scene color.
+vec3 gfGetCombinedHDR(vec2 uv)
+{
+    vec3 sceneHDR = max(textureLod(colortex0, uv, 0.00).rgb, vec3(0.00));
+    vec3 sunBloomHDR = max(textureLod(colortex12, uv, 0.00).rgb, vec3(0.00));
+    vec3 bloomHDR = gfGetBloomHDR(uv);
+    return sceneHDR + sunBloomHDR + bloomHDR;
+}
+
+// Four-tap edge-aware unsharp mask samples the complete image, including Bloom.
+vec3 gfSampleDisplayRGB(vec2 uv)
+{
+    vec2 halfTexel = 0.50 / max(vec2(viewWidth, viewHeight), vec2(1.00));
+    vec2 safeUV = clamp(uv, halfTexel, vec2(1.00) - halfTexel);
+    return gfRenderDisplayRGB(gfGetCombinedHDR(safeUV));
+}
 
 void main()
 {
-    vec3 hdr = texture2DLod(colortex0, texcoord, 0.0).rgb;
-    color = vec4(pow(ACESFull(hdr), vec3(1.0 / 2.2)), 1.0);
+    // Combine scene, Bloom, and sun/moon halo in HDR before any display
+    // mapping or image adjustment. There is no separate glow reconstruction.
+    vec3 combinedHDR = gfGetCombinedHDR(texcoord);
+    vec3 center = gfRenderDisplayRGB(combinedHDR);
+
+    if (GRAFUN_IMAGE_SHARPNESS > 0.0001)
+    {
+        vec2 pixel = 1.00 / max(vec2(viewWidth, viewHeight), vec2(1.00));
+
+        vec3 north = gfSampleDisplayRGB(texcoord + vec2(0.00, pixel.y));
+        vec3 south = gfSampleDisplayRGB(texcoord - vec2(0.00, pixel.y));
+        vec3 east  = gfSampleDisplayRGB(texcoord + vec2(pixel.x, 0.00));
+        vec3 west  = gfSampleDisplayRGB(texcoord - vec2(pixel.x, 0.00));
+
+        vec3 localAverage = (north + south + east + west) * 0.25;
+        vec3 detail = center - localAverage;
+
+        float edgeStrength = max(
+            abs(detail.r),
+            max(abs(detail.g), abs(detail.b))
+        );
+        float edgeMask = smoothstep(0.008, 0.035, edgeStrength);
+
+        vec3 limitedDetail = clamp(detail, vec3(-0.10), vec3(0.10));
+        center += limitedDetail * (GRAFUN_IMAGE_SHARPNESS * edgeMask);
+    }
+
+    // One unified output-gamma stage for every view mode.
+    // Filmic / ACES / AgX have returned to linear after their display-domain
+    // adjustment operations; HDR and Digital Camera are already linear here.
+    color = vec4(
+        pow(max(center, vec3(0.00)), vec3(1.00 / 2.20)),
+        1.00
+    );
 }

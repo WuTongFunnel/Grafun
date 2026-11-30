@@ -10,8 +10,10 @@ layout(location = 0) out vec4 color;
 
 void main()
 {
-
-
+    // DH terrain inside the native far plane must not cast horizon shadows.
+    // Keep only the distant-horizon geometry at distances >= far.
+    if (length(gfDhCameraXZ) < far)
+        discard;
 
     // DH LODs supply their albedo/opacity through vertex color, not gtexture UVs.
     color = glcolor;

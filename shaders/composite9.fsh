@@ -10,10 +10,11 @@ in vec2 texcoord;
 flat in vec3 gfBloomSunTransmittance;
 #endif
 flat in float gfExposureScale;
-/* RENDERTARGETS: 0,10,6 */
+/* RENDERTARGETS: 0,10,6,12 */
 layout(location = 0) out vec4 finalColor;
 layout(location = 1) out vec4 preColor;
 layout(location = 2) out vec4 bloomcolor;
+layout(location = 3) out vec4 sunBloomSeparate;
 #include "/lib/18_post_taa_fusion.glsl"
 //==============================
 // 9 Tap History Sampling

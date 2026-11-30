@@ -1,6 +1,6 @@
 # Grafun settings; organized menu; previous render defaults preserved.
 screen.Sky=天空与太阳
-screen.Camera=曝光与相机
+screen.Exposure=曝光与适应
 screen.Lighting=光照与阴影
 option.SUN_SIZE=太阳大小
 option.SUN_SIZE.comment=默认1倍；同步缩放盘面和亮度归一化角度。
@@ -161,8 +161,6 @@ value.BLOCKLIGHT_COLOR_G.0.5=0.5（原始默认）
 option.BLOCKLIGHT_COLOR_B=方块光蓝通道
 option.BLOCKLIGHT_COLOR_B.comment=原始方块光RGB分量；默认(1.0,0.5,0.08)。
 value.BLOCKLIGHT_COLOR_B.0.08=0.08（原始默认）
-option.EXPOSURE_ADAPTATION=曝光适应速度
-option.EXPOSURE_ADAPTATION.comment=默认每帧权重0.03；不是秒数。帧率会影响实际适应速度。
 value.EXPOSURE_ADAPTATION.1=0.01
 value.EXPOSURE_ADAPTATION.2=0.02
 value.EXPOSURE_ADAPTATION.3=0.03（原始默认）
@@ -174,23 +172,6 @@ value.EXPOSURE_ADAPTATION.20=0.20
 value.EXPOSURE_ADAPTATION.30=0.30
 value.EXPOSURE_ADAPTATION.50=0.50
 value.EXPOSURE_ADAPTATION.100=1.00
-option.MANUAL_EXPOSURE_DIVISOR=手动曝光除数
-option.MANUAL_EXPOSURE_DIVISOR.comment=仅关闭自动曝光时有效；默认0.05，值越小越亮。
-value.MANUAL_EXPOSURE_DIVISOR.0.05=0.05（原始默认）
-option.BLOOM_STRENGTH=泛光强度
-option.BLOOM_STRENGTH.comment=默认1倍；只控制多级模糊合成，不控制日月镜头光晕。
-value.BLOOM_STRENGTH.0=0x
-value.BLOOM_STRENGTH.10=0.1x
-value.BLOOM_STRENGTH.25=0.25x
-value.BLOOM_STRENGTH.50=0.5x
-value.BLOOM_STRENGTH.75=0.75x
-value.BLOOM_STRENGTH.100=1x（原始默认）
-value.BLOOM_STRENGTH.125=1.25x
-value.BLOOM_STRENGTH.150=1.5x
-value.BLOOM_STRENGTH.175=1.75x
-value.BLOOM_STRENGTH.200=2x
-value.BLOOM_STRENGTH.250=2.5x
-value.BLOOM_STRENGTH.300=3x
 option.BLOOM_THRESHOLD=泛光阈值
 option.BLOOM_THRESHOLD.comment=默认1.0；保留逐RGB通道阈值算法及原太阳盘面特殊路径。
 value.BLOOM_THRESHOLD.1.0=1.0（原始默认）
@@ -235,8 +216,8 @@ value.VIGNETTE_STRENGTH.25=0.25x
 value.VIGNETTE_STRENGTH.50=0.5x
 value.VIGNETTE_STRENGTH.75=0.75x
 value.VIGNETTE_STRENGTH.100=1x（原始默认）
-option.TONEMAP_GAIN=色调映射输入倍率
-option.TONEMAP_GAIN.comment=默认1.12；保留原ACES矩阵和拟合曲线。
+option.TONEMAP_GAIN=Filmic内部输入校准
+option.TONEMAP_GAIN.comment=内部Filmic输入校准；为简化设置菜单，不向用户开放。
 value.TONEMAP_GAIN.1.12=1.12（原始默认）
 option.rotation=天体路径倾角
 option.rotation.comment=默认23.5度；使用原来的日月与星空方向代码。
@@ -264,22 +245,13 @@ value.SHADOW_RANGE.2=16 次
 value.SHADOW_RANGE.3=36 次（原始默认）
 value.SHADOW_RANGE.4=64 次
 value.SHADOW_RANGE.6=144 次
-option.Auto_Expousre_Mode=自动曝光模式
-option.Auto_Expousre_Mode.comment=保留原有眼睛/相机曝光限幅。
-value.Auto_Expousre_Mode.0=眼睛（原始默认）
-value.Auto_Expousre_Mode.1=相机
-option.Expousre_Gain=曝光补偿
-option.Expousre_Gain.comment=默认1.0；同时作用于主画面和日月镜头光晕。
-value.Expousre_Gain.1.0=1.0（原始默认）
-option.Bloom_Scatter=泛光扩散
-option.Bloom_Scatter.comment=默认0.50；控制mip层级权重，不是泛光总强度。
-value.Bloom_Scatter.0.50=0.50（原始默认）
+option.Bloom_Scatter=泛光强度／扩散
+option.Bloom_Scatter.comment=通过Mipmap等比权重同时控制泛光总强度与扩散层级；数值越大，泛光越强、远层贡献越高。默认0.70。
+value.Bloom_Scatter.0.70=0.70（默认）
 option.Vignette_Type=暗角类型
 option.Vignette_Type.comment=保留原经典和积分暗角公式。
 value.Vignette_Type.0=经典
 value.Vignette_Type.1=积分（原始默认）
-option.Auto_Expousre=自动曝光
-option.Auto_Expousre.comment=默认开启；关闭后使用手动曝光除数。
 option.Bloom=泛光
 option.Bloom.comment=原泛光开关，不控制日月镜头光晕。
 option.Sun_Bloom=日月镜头效果
@@ -295,7 +267,7 @@ option.Realtime_Sunlight=实时太阳照明
 option.Realtime_Sunlight.comment=逐像素计算太阳照明，较耗性能。
 option.SKYLIGHT_LIVE_SAMPLES=天空采样数
 option.SKYLIGHT_LIVE_SAMPLES.comment=仅开启实时天空照明时生效，值越大越耗性能。
-screen.Effects=后期效果
+screen.PostProcessing=后期处理
 option.EARTH_RADIUS_KM=地球半径（公里）
 option.EARTH_RADIUS_KM.comment=地球球面半径，以公里为单位。默认6371 km；影响地球曲率、大气及气辉的几何关系。较小数值会使地球曲率明显增强。
 option.SEA_LEVEL_Y=海平面高度（Y）
@@ -307,3 +279,46 @@ option.AIRGLOW.comment=开启或关闭557.7 nm绿色及630.0 nm红色气辉，�
 
 option.SKY_VIEW_LUT=天空散射 LUT
 option.SKY_VIEW_LUT.comment=仅将大气散射缓存至 Sky View LUT。地球、银河、气辉及透射算法保持原有方式。
+
+# Grafun tone-mapping pipeline
+
+option.GRAFUN_VIEW_MODE=色调映射模式
+option.GRAFUN_VIEW_MODE.comment=选择输出模式。HDR 不进行色调映射或显示端色彩调整；曝光仍然有效。
+value.GRAFUN_VIEW_MODE.0=Filmic
+value.GRAFUN_VIEW_MODE.1=ACES
+value.GRAFUN_VIEW_MODE.2=AgX
+value.GRAFUN_VIEW_MODE.3=HDR
+value.GRAFUN_VIEW_MODE.4=数码相机
+
+option.GRAFUN_EXPOSURE_COMPENSATION=曝光补偿（EV）
+option.GRAFUN_EXPOSURE_COMPENSATION.comment=所有色调映射模式共用；范围-8.00至8.00 EV，步长0.01，0.00为中性。
+value.GRAFUN_EXPOSURE_COMPENSATION.0.00=0.00 EV（默认）
+
+
+option.GRAFUN_CAMERA_SENSOR_CLAMP=传感器高光溢出
+option.GRAFUN_CAMERA_SENSOR_CLAMP.comment=仅数码相机模式生效。开启后，在 Knee 之前将 R、G、B 各通道分别限制到 1.0，模拟通道饱和。
+option.GRAFUN_CAMERA_AUTO_EXPOSURE=自动曝光
+option.GRAFUN_CAMERA_AUTO_EXPOSURE.comment=所有色调映射模式共用；关闭后使用中性曝光基准，曝光补偿仍然有效。
+option.GRAFUN_CAMERA_METERING_RANGE=测光范围
+option.GRAFUN_CAMERA_METERING_RANGE.comment=标准范围适用于常规场景；宽范围使用原来的超宽测光范围。
+value.GRAFUN_CAMERA_METERING_RANGE.0=标准范围
+value.GRAFUN_CAMERA_METERING_RANGE.1=宽范围（近似无限制）
+
+option.EXPOSURE_ADAPTATION=自动曝光适应速度
+option.EXPOSURE_ADAPTATION.comment=自动曝光的逐帧适应权重，不是秒数。
+
+
+option.GRAFUN_IMAGE_CONTRAST=对比度
+option.GRAFUN_IMAGE_VIBRANCE=自然饱和度
+option.GRAFUN_IMAGE_TEMPERATURE=色温
+
+option.GRAFUN_IMAGE_CONTRAST.comment=以线性18%灰为中心。范围0.50至1.50，步长0.01，1.00为中性。
+option.GRAFUN_IMAGE_VIBRANCE.comment=增强低饱和颜色并保护高饱和颜色。范围-1.00至1.00，步长0.01，0.00为中性。
+option.GRAFUN_IMAGE_TEMPERATURE.comment=负值偏冷，正值偏暖。范围-1.00至1.00，步长0.01，0.00为中性。
+option.GRAFUN_IMAGE_HUE=色调（Hue）
+option.GRAFUN_IMAGE_HUE.comment=整体旋转色相，-1.00对应-180度，0.00为中性，+1.00对应+180度；步长0.01（1.8度）。与色温分开控制。
+
+option.GRAFUN_IMAGE_BRIGHTNESS=亮度
+option.GRAFUN_IMAGE_BRIGHTNESS.comment=只调整场景图像中间调，不改变独立合成的泛光与太阳/月亮光晕。范围-1.00至1.00，步长0.01，0.00为中性。
+option.GRAFUN_IMAGE_SHARPNESS=锐化
+option.GRAFUN_IMAGE_SHARPNESS.comment=只锐化场景图像，不处理泛光与太阳/月亮光晕。使用边缘感知四方向反锐化遮罩，范围0.00至1.50，步长0.01，0.00关闭。

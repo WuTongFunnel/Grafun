@@ -16,7 +16,8 @@ void main() {
 #ifdef Sun_Bloom
     gfBloomSunTransmittance = onlyafterT(vec3(0.0), sun_world);
 #endif
-    gfExposureScale = 0.18 / pow(2.0, gfExposureDivisor - Expousre_Gain);
+// Shared exposure scale for Filmic, ACES and AgX.
+    gfExposureScale = 0.18 / pow(2.0, gfExposureDivisor - GRAFUN_EXPOSURE_COMPENSATION);
 	gl_Position = ftransform();
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
 }

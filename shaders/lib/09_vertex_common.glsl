@@ -204,10 +204,11 @@ void calculateVertexCommon()
     #endif
 
     #ifdef GRAFUN_COMPOSITE9
-        #ifdef Auto_Expousre
-            gfExposureDivisor = texelFetch(colortex14, ivec2(4, 1), 0).a;
+        #ifdef GRAFUN_CAMERA_AUTO_EXPOSURE
+            // .a is promoted from the previous frame histogram in composite7.
+    gfExposureDivisor = texelFetch(colortex14, ivec2(4, 1), 0).a;
         #else
-            gfExposureDivisor = MANUAL_EXPOSURE_DIVISOR;
+            gfExposureDivisor = 0.0;
         #endif
         #ifdef Vignette
             float fy = 1.0 / gbufferProjection[1][1];

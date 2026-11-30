@@ -1,6 +1,6 @@
 # Grafun settings; organized menu; previous render defaults preserved.
 screen.Sky=Sky & sun
-screen.Camera=Exposure & camera
+screen.Exposure=Exposure & adaptation
 screen.Lighting=Lighting & shadows
 option.SUN_SIZE=Sun size
 option.SUN_SIZE.comment=Scales the solar disc and its angular-brightness normalization.
@@ -161,8 +161,6 @@ value.BLOCKLIGHT_COLOR_G.0.5=0.5 (original default)
 option.BLOCKLIGHT_COLOR_B=Blocklight color B
 option.BLOCKLIGHT_COLOR_B.comment=Original blocklight RGB component.
 value.BLOCKLIGHT_COLOR_B.0.08=0.08 (original default)
-option.EXPOSURE_ADAPTATION=Exposure adaptation
-option.EXPOSURE_ADAPTATION.comment=Per-frame adaptation weight, not seconds; default 0.03.
 value.EXPOSURE_ADAPTATION.1=0.01
 value.EXPOSURE_ADAPTATION.2=0.02
 value.EXPOSURE_ADAPTATION.3=0.03 (original default)
@@ -174,23 +172,6 @@ value.EXPOSURE_ADAPTATION.20=0.20
 value.EXPOSURE_ADAPTATION.30=0.30
 value.EXPOSURE_ADAPTATION.50=0.50
 value.EXPOSURE_ADAPTATION.100=1.00
-option.MANUAL_EXPOSURE_DIVISOR=Manual exposure divisor
-option.MANUAL_EXPOSURE_DIVISOR.comment=Used only with auto exposure off. Lower means brighter.
-value.MANUAL_EXPOSURE_DIVISOR.0.05=0.05 (original default)
-option.BLOOM_STRENGTH=Bloom strength
-option.BLOOM_STRENGTH.comment=Bloom composite strength, independent of sun/moon lens halo.
-value.BLOOM_STRENGTH.0=0x
-value.BLOOM_STRENGTH.10=0.1x
-value.BLOOM_STRENGTH.25=0.25x
-value.BLOOM_STRENGTH.50=0.5x
-value.BLOOM_STRENGTH.75=0.75x
-value.BLOOM_STRENGTH.100=1x (original default)
-value.BLOOM_STRENGTH.125=1.25x
-value.BLOOM_STRENGTH.150=1.5x
-value.BLOOM_STRENGTH.175=1.75x
-value.BLOOM_STRENGTH.200=2x
-value.BLOOM_STRENGTH.250=2.5x
-value.BLOOM_STRENGTH.300=3x
 option.BLOOM_THRESHOLD=Bloom threshold
 option.BLOOM_THRESHOLD.comment=Original per-channel threshold; special sun-disc injection is separate.
 value.BLOOM_THRESHOLD.1.0=1.0 (original default)
@@ -235,8 +216,8 @@ value.VIGNETTE_STRENGTH.25=0.25x
 value.VIGNETTE_STRENGTH.50=0.5x
 value.VIGNETTE_STRENGTH.75=0.75x
 value.VIGNETTE_STRENGTH.100=1x (original default)
-option.TONEMAP_GAIN=Tone-map input gain
-option.TONEMAP_GAIN.comment=Original input gain; ACES matrices and fit remain unchanged.
+option.TONEMAP_GAIN=Internal Filmic input calibration
+option.TONEMAP_GAIN.comment=Internal Filmic calibration; hidden to keep the user menu simple.
 value.TONEMAP_GAIN.1.12=1.12 (original default)
 option.rotation=Celestial path tilt
 option.rotation.comment=Original celestial and star-path rotation.
@@ -264,22 +245,13 @@ value.SHADOW_RANGE.2=16 samples
 value.SHADOW_RANGE.3=36 samples (original default)
 value.SHADOW_RANGE.4=64 samples
 value.SHADOW_RANGE.6=144 samples
-option.Auto_Expousre_Mode=Auto exposure mode
-option.Auto_Expousre_Mode.comment=Original eye/camera exposure bounds.
-value.Auto_Expousre_Mode.0=Eye (original default)
-value.Auto_Expousre_Mode.1=Camera
-option.Expousre_Gain=Exposure gain
-option.Expousre_Gain.comment=Original exposure gain, including lens halo.
-value.Expousre_Gain.1.0=1.0 (original default)
-option.Bloom_Scatter=Bloom spread
-option.Bloom_Scatter.comment=Original mip-level weighting, not total bloom strength.
-value.Bloom_Scatter.0.50=0.50 (original default)
+option.Bloom_Scatter=Bloom strength / spread
+option.Bloom_Scatter.comment=Controls overall Bloom intensity and mip-level spread through geometric Mipmap weights. Higher values produce stronger Bloom and more contribution from distant mip levels. Default 0.70.
+value.Bloom_Scatter.0.70=0.70 (default)
 option.Vignette_Type=Vignette type
 option.Vignette_Type.comment=Original classic and integrated vignette modes.
 value.Vignette_Type.0=Classic
 value.Vignette_Type.1=Integrated (original default)
-option.Auto_Expousre=Auto exposure
-option.Auto_Expousre.comment=Default on; manual divisor is used when off.
 option.Bloom=Bloom
 option.Bloom.comment=Original bloom switch, separate from lens halo.
 option.Sun_Bloom=Sun/moon lens effects
@@ -295,7 +267,7 @@ option.Realtime_Sunlight=Realtime sunlight
 option.Realtime_Sunlight.comment=Compute per-pixel sun lighting; higher performance cost.
 option.SKYLIGHT_LIVE_SAMPLES=Live sky samples
 option.SKYLIGHT_LIVE_SAMPLES.comment=Only used by realtime skylight; increasing it costs performance.
-screen.Effects=Post effects
+screen.PostProcessing=Post Processing
 option.EARTH_RADIUS_KM=Earth radius (km)
 option.EARTH_RADIUS_KM.comment=Planet radius in km. Default 6371 km; affects curvature, atmosphere and airglow geometry. Smaller values yield much stronger curvature.
 option.SEA_LEVEL_Y=Sea level (Y)
@@ -307,3 +279,47 @@ option.AIRGLOW.comment=Toggle 557.7 nm green and 630.0 nm red airglow, including
 
 option.SKY_VIEW_LUT=Sky View LUT
 option.SKY_VIEW_LUT.comment=Caches atmospheric scattering only. Earth, Milky Way, airglow and existing transmittance stay outside the LUT.
+
+# Grafun tone-mapping pipeline
+Filmic, ACES and AgX share one exposure and metering pipeline.
+
+option.GRAFUN_VIEW_MODE=Tone mapping mode
+option.GRAFUN_VIEW_MODE.comment=Selects the output transform. HDR bypasses tone mapping and display-side color grading; exposure remains active.
+value.GRAFUN_VIEW_MODE.0=Filmic
+value.GRAFUN_VIEW_MODE.1=ACES
+value.GRAFUN_VIEW_MODE.2=AgX
+value.GRAFUN_VIEW_MODE.3=HDR
+value.GRAFUN_VIEW_MODE.4=Digital Camera
+
+option.GRAFUN_EXPOSURE_COMPENSATION=Exposure compensation (EV)
+option.GRAFUN_EXPOSURE_COMPENSATION.comment=Shared by all tone-mapping modes. Range -8.00 to 8.00 EV, step 0.01; neutral 0.00.
+value.GRAFUN_EXPOSURE_COMPENSATION.0.00=0.00 EV (default)
+
+
+option.GRAFUN_CAMERA_SENSOR_CLAMP=Sensor highlight clipping
+option.GRAFUN_CAMERA_SENSOR_CLAMP.comment=Digital Camera mode only. When enabled, clamps R, G and B independently to 1.0 before Knee to approximate per-channel sensor saturation.
+option.GRAFUN_CAMERA_AUTO_EXPOSURE=Auto exposure
+option.GRAFUN_CAMERA_AUTO_EXPOSURE.comment=Shared by all tone-mapping modes; when disabled, a neutral exposure baseline is used and exposure compensation remains active.
+option.GRAFUN_CAMERA_METERING_RANGE=Metering range
+option.GRAFUN_CAMERA_METERING_RANGE.comment=Standard uses a finite scene-luminance range; Wide uses the original ultra-wide range.
+value.GRAFUN_CAMERA_METERING_RANGE.0=Standard
+value.GRAFUN_CAMERA_METERING_RANGE.1=Wide (effectively unrestricted)
+
+option.EXPOSURE_ADAPTATION=Auto-exposure response
+option.EXPOSURE_ADAPTATION.comment=Per-frame adaptation weight for auto exposure, not seconds.
+
+
+option.GRAFUN_IMAGE_CONTRAST=Contrast
+option.GRAFUN_IMAGE_VIBRANCE=Natural vibrance
+option.GRAFUN_IMAGE_TEMPERATURE=Color temperature
+
+option.GRAFUN_IMAGE_CONTRAST.comment=Range 0.50 to 1.50, step 0.01; neutral 1.00 around linear 18% gray.
+option.GRAFUN_IMAGE_VIBRANCE.comment=Non-linear vibrance that boosts less-saturated colors more. Range -1.00 to 1.00, step 0.01; neutral 0.00.
+option.GRAFUN_IMAGE_TEMPERATURE.comment=Range -1.00 to 1.00, step 0.01; negative is cooler and positive is warmer; neutral 0.00.
+option.GRAFUN_IMAGE_HUE=Hue
+option.GRAFUN_IMAGE_HUE.comment=Global hue rotation: -1.00 is -180 degrees, 0.00 is neutral, +1.00 is +180 degrees; step 0.01 (1.8 degrees). Separate from color temperature.
+
+option.GRAFUN_IMAGE_BRIGHTNESS=Brightness
+option.GRAFUN_IMAGE_BRIGHTNESS.comment=Adjusts scene midtones only; the separately composited Bloom and sun/moon halos are not changed. Range -1.00 to 1.00, step 0.01; 0.00 is neutral.
+option.GRAFUN_IMAGE_SHARPNESS=Sharpness
+option.GRAFUN_IMAGE_SHARPNESS.comment=Sharpens the scene only, excluding Bloom and sun/moon halos, using an edge-aware four-direction unsharp mask. Range 0.00 to 1.50, step 0.01; 0.00 disables sharpening.

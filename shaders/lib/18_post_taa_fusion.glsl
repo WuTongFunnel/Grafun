@@ -3,7 +3,7 @@
 vec3 gfComputeSunMoonHalo() {
     // This pass writes the sun/moon bloom contributions, not an accumulated input.
     vec3 haloAccum = vec3(0.0);
-   
+   float fall=0.25;
    #ifdef Sun_Bloom
     float m=GHOST_SCALE_R;
 vec2 sampleuv=m*texcoord+0.5-m*0.5;
@@ -35,7 +35,7 @@ if (gfDhFrontAt(texcoord)) pixel_world = normalize(gfDhPlayerPosition(texcoord, 
 float haloG = HALO_MIE_G;
 float mie_phase = (1.0 / (4.0 * PI)) * (1.0 - haloG*haloG) / pow(1.0 + haloG*haloG - 2.0*haloG*dot(pixel_world,sun_world), 1.5);
    vec2 sun_uv = gfSunUv;
-   float f=1*sunk;
+   float f=fall*sunk;
       suncolor.rgb+=f*SUN_HALO_INTENSITY*mie_phase;
 vec2 dxy=normalize(texcoord-sun_uv);
 vec2 dp=normalize(vec2(0,1));
@@ -61,7 +61,7 @@ float mie_phase = (1.0 / (4.0 * PI)) * (1.0 - haloG*haloG) / pow(1.0 + haloG*hal
 float mie_phase = (1.0 / (4.0 * PI)) * (1.0 - haloG*haloG) / pow(1.0 + haloG*haloG - 2.0*haloG*dot(pixel_world,normalize(gfMoonCore)), 1.5);
 #endif
 vec2 moon_uv = gfMoonUv;
-float f=1*moonk*sunk;
+float f=fall*moonk*sunk;
 moonbloomcolor.rgb+=f*MOON_HALO_INTENSITY*mie_phase;
 vec2 dxy=normalize(texcoord-moon_uv);
 vec2 dp=normalize(vec2(0,1));
@@ -87,61 +87,45 @@ haloAccum += moonbloomcolor.rgb;
 void gfApplyComposite10FromTaa(vec4 taaColor) {
     finalColor = taaColor;
     bloomcolor = vec4(0.0);
-    vec3 SunBloomColor = gfComputeSunMoonHalo();
-float Expousre_value = gfExposureScale;
-finalColor.rgb*=Expousre_value;
-SunBloomColor*=Expousre_value;
 
+    // One shared exposure value for Filmic, ACES and AgX.
+    float exposureValue = gfExposureScale;
+    finalColor.rgb *= exposureValue;
+
+    // Preserve the original sun/moon lens halo in the same exposed HDR space
+    // as the scene.
+    vec3 SunBloomColor = gfComputeSunMoonHalo() * exposureValue;
+    sunBloomSeparate = vec4(SunBloomColor, 1.0);
 
 #ifdef Bloom
+    // All tone-mapping modes use the same Bloom extraction path.
+    bloomcolor=vec4(0.0,0.0,0.0,1.0);
+    if(any(greaterThan(finalColor.rgb, vec3(BLOOM_THRESHOLD))))
+    {
+        bloomcolor.rgb = max(finalColor.rgb - BLOOM_THRESHOLD, vec3(0.0));
+        bloomcolor.a = 1.0;
+    }
+#endif
 
- bloomcolor=vec4(0.0,0.0,0.0,1.0);
- if(any(greaterThan(finalColor.rgb, vec3(BLOOM_THRESHOLD))))
-{
-   bloomcolor.r = max(finalColor.r - BLOOM_THRESHOLD, 0.0);
-bloomcolor.g = max(finalColor.g - BLOOM_THRESHOLD, 0.0);
-bloomcolor.b = max(finalColor.b - BLOOM_THRESHOLD, 0.0);
-bloomcolor.a = 1.0;
-}
-float depth=texture(depthtex1,texcoord).r;
- #ifdef DISTANT_HORIZONS
-if(gfDhOpaqueSky(texcoord))
-#else
-if(depth==1.0)
-#endif
- {
-bloomcolor.rgb=vec3(0);
- if(texture(colortex11,texcoord).a>0.5)
- {
-   
-bloomcolor.rgb=vec3(SUN_BLOOM_BOOST)*sune;
- } 
- } 
-
-#endif
-   #ifdef Sun_Bloom
-finalColor.rgb+=SunBloomColor;
-#endif
-#ifdef Vignette 
+#ifdef Vignette
     float fy=gfVignetteScale.y;
-      float fx=gfVignetteScale.x;
-      vec3 fp=vec3(0);
-       float fk=0;
-             fp.y=(texcoord.y-0.5)*fy;
-      fp.x=(texcoord.x-0.5)*fx;
-      fp.z=1.0;
-       #if Vignette_Type==0
-fk=Vignette_classic(fp);
-#endif
-     #if Vignette_Type==1
- float dl=gfVignetteStep;
-fk=Vignette_integralRect(fp,dl)/gfVignetteNormalization;
-#endif   
-#if VIGNETTE_STRENGTH == 100
+    float fx=gfVignetteScale.x;
+    vec3 fp=vec3(0.0);
+    float fk=0.0;
+    fp.y=(texcoord.y-0.5)*fy;
+    fp.x=(texcoord.x-0.5)*fx;
+    fp.z=1.0;
+    #if Vignette_Type==0
+        fk=Vignette_classic(fp);
+    #endif
+    #if Vignette_Type==1
+        float dl=gfVignetteStep;
+        fk=Vignette_integralRect(fp,dl)/gfVignetteNormalization;
+    #endif
+    #if VIGNETTE_STRENGTH == 100
         finalColor.rgb*=fk;
-#elif VIGNETTE_STRENGTH > 0
+    #elif VIGNETTE_STRENGTH > 0
         finalColor.rgb*=mix(1.0, fk, float(VIGNETTE_STRENGTH)/100.0);
-#endif
-        
+    #endif
 #endif
 }

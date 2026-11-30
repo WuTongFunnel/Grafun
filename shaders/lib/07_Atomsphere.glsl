@@ -99,23 +99,42 @@ vec4 opticalDepthColor(float cosvalue,float r)
 
 float u=clamp(0.5*cosvalue+0.5,0.0,1.0),v=clamp((r-MC_r)/MC_atom_height,0.0,1);
 vec4 ocolor=texture(transmittance,vec2(u,v));
-
+//ocolor.rgb;
 return ocolor;
 }
+vec2 intersectGround(vec3 ro, vec3 rd);
+
 vec4 getOpticalDepth(vec3 P, vec3 dir)
 {
+    dir = normalize(dir);
+
     vec3 OP = P - earth_core_position;
     float r = length(OP);
     vec3 samplePoint = P;
-    if(r <MC_r)return vec4(0);
-    if(r > MC_ar)
+
+    // If the sample starts inside the solid Earth, advance it to the
+    // forward intersection with the ground sphere (the exit point).
+    if (r < MC_r)
     {
-        // 射线 P + t*dir 和大气球相交，t>0 是前进方向
-        float nt =intersectEarth(dir, P).x;
-        if(nt<0)return vec4(0);
-        samplePoint = P + nt * dir;
+        vec2 groundHit = intersectGround(P, dir);
+        if (groundHit.y < 0.0)
+            return vec4(0.0);
+
+        samplePoint = P + dir * groundHit.y;
         OP = samplePoint - earth_core_position;
-        r = length(OP); // 同步更新r！
+        r = length(OP);
+    }
+
+    if (r > MC_ar)
+    {
+        // Intersect the atmosphere sphere in the forward ray direction.
+        float nt = intersectEarth(dir, samplePoint).x;
+        if (nt < 0.0)
+            return vec4(0.0);
+
+        samplePoint += nt * dir;
+        OP = samplePoint - earth_core_position;
+        r = length(OP);
     }
 
     vec3 up = OP / max(r, 1e-6);
@@ -167,15 +186,26 @@ float miePhase(float cosTheta)
 }
 vec3 getOzoneOpticalDepth(vec3 P, vec3 dir)
 {
+    dir = normalize(dir);
 
-  //return vec3(0.0);
     vec3 OP = P - earth_core_position;
     float r = length(OP);
 
+    // Keep ozone lookup consistent with the main optical-depth lookup:
+    // underground samples are moved to the forward ground-sphere exit.
+    if (r < MC_r)
+    {
+        vec2 groundHit = intersectGround(P, dir);
+        if (groundHit.y < 0.0)
+            return vec3(0.0);
+
+        P += dir * groundHit.y;
+        OP = P - earth_core_position;
+        r = length(OP);
+    }
+
     if (r > MC_ar)
     {
-        dir = normalize(dir);
-
         float nt = intersectEarth(dir, P).x;
         if (nt < 0.0)
             return vec3(0.0);
@@ -186,7 +216,7 @@ vec3 getOzoneOpticalDepth(vec3 P, vec3 dir)
     }
 
     vec3 up = OP / max(r, 1e-6);
-    float mu = dot(up, normalize(dir));
+    float mu = dot(up, dir);
 
     vec2 uv = vec2(
         clamp(0.5 * mu + 0.5, 0.0, 1.0),
@@ -227,7 +257,7 @@ vec4 grafunSegmentTau(vec3 segmentMid, vec3 rayDir, float ds)
     }
     float km = ds * earth_factor * 0.0005; // meters -> km, average 2 samples
     return vec4(vec3(0.005802, 0.013558, 0.0331) * (rCol * km),
-                0.003996 * (mCol * km));
+                0.001998 * (mCol * km));
 }
   vec4 sun_pixel = gbufferProjection * vec4(sun_view, 1.0);
        vec4 nsun_pixel = sun_pixel/sun_pixel.w;
@@ -311,10 +341,11 @@ vec3 Atomfog(
         frontsigema = getOpticalDepth(checkTp, rm_v);
         Ozonefrontsigema = getOzoneOpticalDepth(checkTp, rm_v);
         vec4 rm_p_sigema =frontsigema - backsigema;
-         vec3 Ozonerm_p_sigema=Ozonefrontsigema-Ozonebacksigema;
- if(any(lessThan(rm_p_sigema, vec4(0.4)))){
+ if(any(lessThan(rm_p_sigema, vec4(0.2)))){
     rm_p_sigema = grafunSegmentTau(rm_p, rm_v, rm_dx);
  }
+         vec3 Ozonerm_p_sigema = max(Ozonefrontsigema - Ozonebacksigema, vec3(0.0));
+
         vec3 ocolor = allcolor;
         vec3 scatter_color = vec3(0);
 
@@ -969,7 +1000,12 @@ float rm_dx=rm_all_l/rm_t;
    
           vec3 checkTp=rm_p-0.5*rm_v*rm_dx;
     frontsigema=getOpticalDepth(checkTp,rm_v);
-    vec4 rm_p_sigema=abs(frontsigema-backsigema);
+    vec4 rm_p_sigema = frontsigema - backsigema;
+    if (any(lessThan(rm_p_sigema, vec4(-1e-4)))) {
+        rm_p_sigema = grafunSegmentTau(rm_p, rm_v, rm_dx);
+    } else {
+        rm_p_sigema = max(rm_p_sigema, vec4(0.0));
+    }
     vec3 ocolor=allcolor;
     vec3 scatter_color=vec3(0);
 
