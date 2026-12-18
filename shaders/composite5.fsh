@@ -236,7 +236,8 @@ void main()
 #endif
 
     if (alpha_g > 0.5 && !isWater) return;
-    if (!isWater && alpha_r < 0.1 && wetness < 0.01) return;
+    // Match the translucent material threshold used by composite6.
+    if (!isWater && alpha_r < 0.001 && wetness < 0.01) return;
 
     vec3 worldPos = texture(colortex15, texcoord).rgb;
 #ifdef DISTANT_HORIZONS
@@ -248,7 +249,7 @@ void main()
 #endif
 
     vec3 encodedNormal = texture(colortex5, texcoord).rgb;
-    if (alpha_r < 0.1 && wetness > 0.01)
+    if (alpha_r < 0.001 && wetness > 0.01)
         encodedNormal = texture(colortex2, texcoord).rgb;
 
     vec3 worldNormal = normalize((encodedNormal - 0.5) * 2.0);
@@ -279,11 +280,15 @@ void main()
     vec4 ssr = grafunSSR2DDDA(worldPos, worldNormal, reflectDir);
     vec3 reflectColor = ssr.rgb;
 
-    if (isWater && ssr.a < 0.5)
+    // All reflective materials share the sky fallback on an SSR miss.
+    if (ssr.a < 0.5)
     {
-        if (gfShouldBlockLowerHemisphereSky(reflectDir))
+        vec3 reflectedOrigin = worldPos + worldNormal * 0.02;
+        // Test the curved horizon from the surface, including at high altitude.
+        bool hitsGround = dot(reflectDir, reflectedOrigin - earth_core_position) < 0.0
+                       && intersectGround(reflectedOrigin, reflectDir).y > 0.0;
+        if (hitsGround || gfShouldBlockLowerHemisphereSky(reflectDir))
         {
-            // The reflected ray points into the forbidden lower sky.
             reflectColor = vec3(0.0);
         }
         else
@@ -293,7 +298,6 @@ void main()
             vec3 skyBase = skybackground(
                 reflectDir, vec2(0.0), 1.0, 0.0
             ).rgb;
-            vec3 reflectedOrigin = worldPos + worldNormal * 0.02;
             vec2 atmosphereHit = intersectEarth(reflectDir, reflectedOrigin);
             if (atmosphereHit.y > 0.0)
             {

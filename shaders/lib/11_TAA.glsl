@@ -1,3 +1,6 @@
+#ifndef GRAFUN_TAA_JITTER_GLSL
+#define GRAFUN_TAA_JITTER_GLSL
+
 float halton(int idx, int base)
 {
     float f = 1.0;
@@ -19,3 +22,5 @@ vec2 jlitter(int frame)
 vec2 djlitter=jlitter(frameCounter);
 
 
+
+#endif // GRAFUN_TAA_JITTER_GLSL

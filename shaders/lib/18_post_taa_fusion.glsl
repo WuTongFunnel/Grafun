@@ -1,5 +1,5 @@
 // Original composite10 logic executed after composite9 TAA in the same fragment.
-// colortex6 Bloom seed is written now; composite11 still generates mipmaps and accumulates Bloom.
+// The bloom pyramid reads the exposed scene from colortex0 after this pass.
 vec3 gfComputeSunMoonHalo() {
     // This pass writes the sun/moon bloom contributions, not an accumulated input.
     vec3 haloAccum = vec3(0.0);
@@ -86,7 +86,7 @@ haloAccum += moonbloomcolor.rgb;
 
 void gfApplyComposite10FromTaa(vec4 taaColor) {
     finalColor = taaColor;
-    bloomcolor = vec4(0.0);
+
 
     // One shared exposure value for Filmic, ACES and AgX.
     float exposureValue = gfExposureScale;
@@ -97,15 +97,6 @@ void gfApplyComposite10FromTaa(vec4 taaColor) {
     vec3 SunBloomColor = gfComputeSunMoonHalo() * exposureValue;
     sunBloomSeparate = vec4(SunBloomColor, 1.0);
 
-#ifdef Bloom
-    // All tone-mapping modes use the same Bloom extraction path.
-    bloomcolor=vec4(0.0,0.0,0.0,1.0);
-    if(any(greaterThan(finalColor.rgb, vec3(BLOOM_THRESHOLD))))
-    {
-        bloomcolor.rgb = max(finalColor.rgb - BLOOM_THRESHOLD, vec3(0.0));
-        bloomcolor.a = 1.0;
-    }
-#endif
 
 #ifdef Vignette
     float fy=gfVignetteScale.y;

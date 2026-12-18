@@ -9,7 +9,7 @@ in vec2 texcoord;
 const int colortex9Format = RGBA16F;
 */
 /*
-const int colortex0Format = RGBA16F;
+const int colortex0Format = RGBA32F;
 */
 /*
 const int colortex15Format = RGBA16F;
@@ -45,7 +45,7 @@ if(depth==1.0)
 	 #endif
 vec4 aNDC_Pos   = vec4(dtexcoord, depth, 1.0) * 2.0 - 1.0;
 vec4 aviewPos   = gbufferProjectionInverse * aNDC_Pos;
-aviewPos.xyz   /= aviewPos.w;
+aviewPos  /= aviewPos.w;
 vec3 temp_pixel_world_pos = (gbufferModelViewInverse * aviewPos).xyz;
 #ifdef DISTANT_HORIZONS
 bool dhFront = gfDhFrontAt(texcoord);

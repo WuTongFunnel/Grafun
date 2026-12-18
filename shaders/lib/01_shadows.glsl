@@ -37,7 +37,7 @@ vec3 getShadow(vec3 shadowScreenPos){
 
 vec3 getSoftShadow(vec4 shadowClipPos, float bias){
   // Apply the clip-space bias before the same warp used by both caster passes.
-  shadowClipPos.z -= bias;
+  shadowClipPos.z -= (bias);
   shadowClipPos.xyz = distortShadowClipPos(shadowClipPos.xyz);
   vec3 shadowNDCPos = shadowClipPos.xyz / shadowClipPos.w;
   if (abs(shadowClipPos.w) < 1e-7 ||

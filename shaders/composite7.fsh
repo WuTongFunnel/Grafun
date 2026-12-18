@@ -21,7 +21,15 @@ void main()
     color = texelFetch(colortex14, pixel, 0);
 
 #ifdef TAA
-    // Preserve the existing per-frame TAA marker.
+    // Snapshot the previous frame's saved jitter before replacing (5,1)
+    // with this frame's jitter. Composite9 reads this snapshot at (6,1).
+    if (pixel.x == 6 && pixel.y == 1)
+    {
+        color = texelFetch(colortex14, ivec2(5, 1), 0);
+        return;
+    }
+
+    // Current frame's jitter becomes the next frame's preJitter source.
     if (pixel.x == 5 && pixel.y == 1)
     {
         color = vec4(djlitter, 0.0, 1.0);

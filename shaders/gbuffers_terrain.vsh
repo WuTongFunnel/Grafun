@@ -2,22 +2,31 @@
 #define GRAFUN_VERTEX_STAGE
 #include "/lib/09_vertex_common.glsl"
 #include "/lib/function.glsl"
+#include "/lib/19_prejitter3d.glsl"
 
 const bool colortex1Clear = false;
 out vec2 lmcoord;
 out vec2 texcoord;
+attribute vec2 mc_midTexCoord;
+flat out vec4 gfTerrainUvRect;
 out vec4 glcolor;
 out vec3 normal;
 void main() {
     calculateVertexCommon();
 	vec4 p= gl_Vertex;
 vec4 fp=spherical_mapping(p);
- gl_Position = gbufferProjection*gbufferModelView*fp;
+ vec4 viewPos = gbufferModelView * fp;
+ gl_Position = gbufferProjection * viewPos;
+ vec3 gfWorldPosition = gfCartesianPosition(fp);
 
  #ifdef TAA
    gl_Position.xy+=(djlitter*gl_Position.w);
    #endif
+    gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    // The quad midpoint and corner define the face's atlas rectangle.
+    vec2 mid = (gl_TextureMatrix[0] * vec4(mc_midTexCoord, 0.0, 1.0)).xy;
+    gfTerrainUvRect = vec4(mid, abs(texcoord - mid));
 	lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
 	lmcoord = lmcoord / (30.0 / 32.0) - (1.0 / 32.0);
 	glcolor = gl_Color;

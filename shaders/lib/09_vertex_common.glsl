@@ -80,9 +80,6 @@ GRAFUN_COMMON_IO mat3 gfStarRotation;
     #endif
 #endif
 
-#ifdef GRAFUN_COMPOSITE10
-    GRAFUN_COMMON_IO int gfBloomMaxLod;
-#endif
 
 #undef GRAFUN_COMMON_IO
 
@@ -222,9 +219,6 @@ void calculateVertexCommon()
         #endif
     #endif
 
-    #ifdef GRAFUN_COMPOSITE10
-        gfBloomMaxLod = int(log2(min(viewHeight, viewWidth)));
-    #endif
 }
 
 #endif // GRAFUN_VERTEX_STAGE

@@ -2,6 +2,7 @@
 #define GRAFUN_VERTEX_STAGE
 #include "/lib/09_vertex_common.glsl"
 #include "/lib/function.glsl"
+#include "/lib/19_prejitter3d.glsl"
 out vec2 lmcoord;
 out vec4 glcolor;
 out vec3 normal;
@@ -13,11 +14,14 @@ void main()
     // Apply the same Grafun curvature as native terrain, exactly once.
 
 
-vec4 newViewPos =gbufferModelView*spherical_mapping(gl_Vertex);
+vec4 playerPos = spherical_mapping(gl_Vertex);
+    vec4 newViewPos = gbufferModelView * playerPos;
     gl_Position = dhProjection * newViewPos;
+    vec3 gfWorldPosition = gfCartesianPosition(playerPos);
  #ifdef TAA
    gl_Position.xy+=(djlitter*gl_Position.w);
    #endif
+    gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
     // DH has no terrain-atlas UV. Color is the LOD albedo; lightmap is already
     // normalized. Retain Grafun's native lightmap remapping for matching light.
     lmcoord = gl_MultiTexCoord2.xy;

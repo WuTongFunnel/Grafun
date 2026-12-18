@@ -68,11 +68,7 @@ uniform float viewHeight;
 uniform float viewWidth;
 uniform float aspectRatio;
 uniform float wetness;
-// Mipmap generation must NOT be placed in this shared include.
-// The only actual LOD consumers are colortex7 in composite7 (exposure)
-// and colortex6 in composite11 (bloom). Keeping the directives local avoids
-// generating full texture pyramids before unrelated full-screen passes.
-// colortex0 is only ever sampled at base LOD, so it needs no mipmaps.
+// Exposure mipmaps are local to composite7. Bloom uses explicit passes.
 const bool colortex14Clear = false;
 const bool colortex7Clear = false;
 uniform sampler2D dhDepthTex1;

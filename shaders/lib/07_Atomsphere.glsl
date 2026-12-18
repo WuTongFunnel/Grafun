@@ -341,9 +341,7 @@ vec3 Atomfog(
         frontsigema = getOpticalDepth(checkTp, rm_v);
         Ozonefrontsigema = getOzoneOpticalDepth(checkTp, rm_v);
         vec4 rm_p_sigema =frontsigema - backsigema;
- if(any(lessThan(rm_p_sigema, vec4(0.2)))){
-    rm_p_sigema = grafunSegmentTau(rm_p, rm_v, rm_dx);
- }
+
          vec3 Ozonerm_p_sigema = max(Ozonefrontsigema - Ozonebacksigema, vec3(0.0));
 
         vec3 ocolor = allcolor;

@@ -8,7 +8,7 @@ in vec2 texcoord;
 
 uniform float nightVision;
 /*
-const int colortex0Format = RGBA16F;
+const int colortex0Format = RGBA32F;
 */
 /*
 const int colortex5Format = RGBA16F;
@@ -23,7 +23,7 @@ const int colortex7Format = RGBA16F;
 const int colortex13Format = RGBA16F;
 */
 /*
-const int colortex6Format = RGBA16F;
+const int colortex6Format = RGBA32F;
 */
 /*
 const int colortex2Format = RGBA16F;
@@ -65,7 +65,7 @@ void main() {
 	 #endif
 vec4 NDC_Pos   = vec4(dtexcoord, depth, 1.0) * 2.0 - 1.0;
 vec4 viewPos   = gbufferProjectionInverse * NDC_Pos;
-viewPos.xyz   /= viewPos.w;
+viewPos  /= viewPos.w;
 vec3 temp_pixel_world_pos = (gbufferModelViewInverse * viewPos).xyz;
 #ifdef DISTANT_HORIZONS
 bool dhOpaque = gfDhOpaqueAt(texcoord);

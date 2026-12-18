@@ -390,37 +390,18 @@ vec3 gfRenderDisplayRGB(vec3 hdr)
 #endif // GRAFUN_VIEW_MODE != 3
 }
 
-// Recreate the exact same mip accumulation used by the original composite11.
-vec3 gfGetBloomHDR(vec2 uv)
-{
 #ifdef Bloom
-    vec3 bloomRGB = vec3(0.00);
-    int maxLod = int(log2(max(min(viewHeight, viewWidth), 1.00)));
-    // Bloom_Scatter controls both the overall Bloom intensity and the
-    // geometric attenuation across Mipmap levels: s, s^2, s^3, ...
-    float scatterWeight = Bloom_Scatter;
-
-    for (int i = 1; i <= maxLod; ++i)
-    {
-        bloomRGB += scatterWeight
-                  * texture2DLod(colortex6, uv, float(i)).rgb;
-        scatterWeight *= Bloom_Scatter;
-    }
-
-    return bloomRGB;
-#else
-    return vec3(0.00);
+#include "/lib/20_bloom.glsl"
 #endif
-}
 
-// Fetch the complete HDR result at any UV. Bloom and sun/moon halo are
-// combined here so every subsequent operation treats them as scene color.
 vec3 gfGetCombinedHDR(vec2 uv)
 {
-    vec3 sceneHDR = max(textureLod(colortex0, uv, 0.00).rgb, vec3(0.00));
-    vec3 sunBloomHDR = max(textureLod(colortex12, uv, 0.00).rgb, vec3(0.00));
-    vec3 bloomHDR = gfGetBloomHDR(uv);
-    return sceneHDR + sunBloomHDR + bloomHDR;
+    vec3 scene = max(textureLod(colortex0, uv, 0.0).rgb, vec3(0.0));
+#ifdef Bloom
+    vec3 glow = gfBloomTent9(colortex4, uv, 2);
+    scene = mix(scene, glow, BLOOM_INTENSITY);
+#endif
+    return scene + max(textureLod(colortex12, uv, 0.0).rgb, vec3(0.0));
 }
 
 // Four-tap edge-aware unsharp mask samples the complete image, including Bloom.
