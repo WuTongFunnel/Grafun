@@ -2,70 +2,58 @@
 
 **从脚下的水波，到大气层之外的银河。**
 
-[下载最新光影包](https://github.com/WuTongFunnel/Grafun/releases/latest) · [安装方法](#安装) · [版本历程](https://github.com/WuTongFunnel/Grafun/releases) · [反馈问题](https://github.com/WuTongFunnel/Grafun/issues)
+[下载 Grafun Alpha 0.4.1](https://github.com/WuTongFunnel/Grafun/releases/download/Grafun_Alpha_0.4.1/Grafun_Alpha_0.4.1.zip)　·　[安装方法](#安装)　·　[最新版本](https://github.com/WuTongFunnel/Grafun/releases/latest)　·　[版本历程](https://github.com/WuTongFunnel/Grafun/releases)
 
-![夕阳穿过雪岸上的树梢，云层和海面同时染上金色](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-0.jpg)
+![银河从地球夜侧升起，一线绿色气辉勾勒出地平线](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-7.png)
 
-Grafun 是 WuTongFunnel 为 Minecraft Java 版开发的 Iris 光影包。它把地表、水体和天空放在同一个行星尺度的光照系统里。
+在 Minecraft 里一直往上飞，直到地平线弯成一道弧。穿过大气层之后，回头看一眼你刚才站过的世界。
 
-试着在海边等一次日落。先看太阳的倒影被波浪切成一条条亮线，再潜到水下，看光斑在沙地上游动。等天黑后飞向高空，刚才那条笔直的海平线会慢慢弯成一道弧，银河从地球边缘升起。
+Grafun 是 WuTongFunnel 为 Minecraft Java 版开发的 Iris 光影包。它把地面上的日落、高空的气辉和太空中的地球放在同一个大气模型里。下面的游戏截图均可点击查看 **2560 × 1600 原图**。
 
-## 一场日落，两种倒影
+## 在雪岸等一次日落
 
-| ![晚霞铺满海面](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-51.jpg) | ![转向岸边，树林倒映在浅水里](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-54.jpg) |
-|:---:|:---:|
-| 晚霞铺满海面 | 转向岸边，树林倒映在浅水里 |
+![金色晚霞掠过雪岸，夕阳从针叶林间透出](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-0.png)
 
-靠近岸边时，水面会追踪画面里的树木和建筑。视线移向远海，Grafun 会用海洋视图查找表（Ocean View LUT）计算反射方向上的大气散射。太阳贴近海平线时，试着把视角降到水面附近，观察倒影如何随波浪拉长。
+太阳贴近海面时，阳光要穿过更长的一段大气。远处的云底先染上橙色，背光的雪坡还留着一层冷蓝。打开实验性体积云，可以在 **天空与太阳 → 云层设置** 里调整云层的厚度、高度和风速。
 
-| ![斜阳照亮岛上的岩壁](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-46.jpg) | ![低视角下的碎金色波纹](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-56.jpg) |
-|:---:|:---:|
-| 斜阳照亮岛上的岩壁 | 低视角下的碎金色波纹 |
+## 走进树荫
 
-## 潜到水面以下
+![从热带草原的草丛里仰望金合欢树冠](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-17.png)
 
-![从沙岸俯视清澈的浅海，水面折射与水底焦散交叠](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-81.jpg)
+在草原上找一棵金合欢树，走到树冠下抬头看。叶片之间漏下直射光，朝下的树枝也能收到来自地面的反射光。打开 **光照与阴影 → 体素光线追踪**，可以观察附近方块怎样遮挡天空光，又怎样把光反射到阴影里。
 
-水面起伏、反射方向和水底光斑共用一套预烘焙波浪数据。俯视浅滩时能看见水底方块的边缘随波浪弯曲。潜下去再抬头，光束会穿过头顶的水面。
+## 从浅滩潜入海底
 
-| ![水底的焦散纹路](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-79.jpg) | ![穿过水草的阳光](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-95.jpg) |
-|:---:|:---:|
-| 水底的焦散纹路 | 穿过水草的阳光 |
+![浅滩的碧绿色波纹折弯了水下沙块的轮廓](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-81.png)
 
-**光照与阴影 → 水面设置** · 可以分别调整水面高度偏移、折射和焦散。关闭高度偏移后，水面几何保持平整，仍可保留波纹的光照细节。
+站在岸边看，水底方块的直线会随着波浪弯曲。水面的起伏、倒影和水底流动的亮纹共用一套波浪数据。把视角压低，水面反射逐渐盖过水底的细节。
 
-## 从林下到城市
+![从海底仰望穿过海带林的阳光](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-95.png)
 
-| ![草原上透过树冠的日光](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-17.jpg) | ![密林中的明暗交界](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-26.jpg) |
-|:---:|:---:|
-| 草原上透过树冠的日光 | 密林中的明暗交界 |
+潜下去，再朝阳光游。刚才映着天空的那片水面，现在成了头顶的光源。
 
-走出树荫时，自动曝光会逐渐适应明亮的天空。自动白平衡则负责颜色。比如在夕阳下，余弦加权模式更看重画面中央的颜色，虚拟白卡会根据相机附近的照明估算白色。固定视角切换两种模式，就能看出它们保留了多少暖色。
+**光照与阴影 → 水面设置** 可分别调整折射、焦散和水面高度偏移。关闭高度偏移，水面几何会保持平整，同时保留波纹的光照细节。
 
-| ![岸边树影与透亮的河水](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-84.jpg) | ![城市水岸的逆光剪影](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-72.jpg) |
-|:---:|:---:|
-| 岸边树影与透亮的河水 | 城市水岸的逆光剪影 |
+## 把镜头对准逆光
 
-**曝光与适应** · 调整曝光补偿、高光压缩和色调映射，可选 Filmic、AgX 或 ACES。  
-**后期处理 → 白平衡** · 可选余弦加权、白点法、灰度世界或虚拟白卡。
+![太阳从城市水岸的桥塔间透出，光束穿过建筑投向水面](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-72.png)
 
-## 日落之后，星光也参与照明
+让太阳从桥塔后面露出来，观察天空的高光和桥下的暗部。自动曝光会随画面明暗逐渐适应。想保留夕阳的暖色，可以固定机位，切换白平衡模式，看看哪一种更接近你眼里的黄昏。
 
-![海岸灯火上方的银河与星空](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-4.jpg)
-
-夜空中的星点和照亮大气的星光分别采样。开启星光大气散射后，Grafun 会在大气中的采样点判断哪些方向被地球遮挡，再计算星光沿途的衰减。于是，即使朝同一个方向看，地表和高空也会呈现不同的夜色。
-
-| ![银河尘带的细节](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-13.jpg) | ![地球边缘的一线绿色气辉](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-7.jpg) |
-|:---:|:---:|
-| 银河尘带的细节 | 地球边缘的一线绿色气辉 |
-
-**高级 → 星光大气散射** · 在远离灯火的海岸观察银河，再看向地平线。气辉可以在 **天空与太阳** 中独立控制。
+- **曝光与适应**　可调整曝光补偿、高光压缩和色调映射，选择 Filmic、AgX 或 ACES。
+- **后期处理 → 白平衡**　可选余弦加权、白点法、灰度世界或虚拟白卡。虚拟白卡根据相机附近的照明估算白色。
 
 ## 飞出大气层
 
-![从太空回望被大气包围的蓝色地球](https://raw.githubusercontent.com/WuTongFunnel/Grafun/837d02d0ad87b2defe15a567ecc0ddbbf702e825/showcase/view-69.jpg)
+![从太空回望蓝色地球和明亮的大气边缘](https://raw.githubusercontent.com/WuTongFunnel/Grafun/191846dbb62d115560370eb94f1ea448967f4772/fullsize/grafun-69.png)
 
-想在创造模式里看见整颗地球，可以先到 **天空与太阳 → 地球半径缩放**，把缩放值调到 `1000`。这时地球半径约为 6,371 格，大气层厚度约为 100 格。从海平面向上飞，先观察地平线的弧度，再继续拉远，直到地球的轮廓进入画面。
+想自己拍到这样的画面，可以在创造模式里试试这条路线。
+
+1. 在 **天空与太阳** 中把 **地球半径缩放** 设为 `1000`。此时地球半径约为 6,371 格，大气层厚度约为 100 格。
+2. 从海平面向上飞，越过大气层后继续升高，低头看向地球，直到整个圆盘进入画面。
+3. 在夜间把视线移向地球边缘。打开 **天空与太阳 → 气辉**，寻找首图里的绿色弧线。
+
+**高级 → 星光大气散射** 让星光也参与大气照明。计算时会排除被地球遮住的方向，并考虑星光沿途的衰减。气辉与星光散射可以独立开关。
 
 ## 安装
 
