@@ -3,7 +3,16 @@
 
 // Full-resolution histogram build. No Mipmap and no fixed-grid subsampling.
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE != 3
+#include "/lib/white_balance.glsl"
+const ivec3 workGroups = ivec3(64, 64, 1);
+uniform sampler2D colortex0;
+#if GF_WHITE_BALANCE_TYPE == 0
+uniform mat4 gbufferProjectionInverse;
+#endif
+#else
 const vec2 workGroupsRender = vec2(1.0, 1.0);
+#endif
 
 uniform sampler2D colortex7;
 uniform float nightVision;
@@ -18,7 +27,6 @@ void main()
 
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = textureSize(colortex7, 0);
-    bool validPixel = pixel.x < size.x && pixel.y < size.y;
 
     const float sunk = 1000.0;
     float meterScale = sunk * (0.18 / 0.5);
@@ -34,15 +42,43 @@ void main()
     float logMin = log2(max(minL, 1e-20));
     float logMax = log2(max(maxL, minL + 1e-20));
 
-    if (validPixel)
+    // Stride over the full frame, including partial tiles at odd resolutions.
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE != 3
+    vec3 weighted = vec3(0.0);
+    ivec2 stepSize = ivec2(gl_NumWorkGroups.xy * gl_WorkGroupSize.xy);
+    for (int y = pixel.y; y < size.y; y += stepSize.y)
+    for (int x = pixel.x; x < size.x; x += stepSize.x)
+#else
+    if (pixel.x < size.x && pixel.y < size.y)
+#endif
     {
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE != 3
+        ivec2 coord = ivec2(x, y);
+        vec3 rgb = texelFetch(colortex0, coord, 0).rgb;
+        if (!any(isnan(rgb)) && !any(isinf(rgb))) {
+            rgb = max(rgb, vec3(0.0));
+#if GF_WHITE_BALANCE_TYPE == 0
+            vec2 ndc = (vec2(coord) + 0.5) * (2.0 / vec2(size)) - 1.0;
+            vec3 ray = (gbufferProjectionInverse * vec4(ndc, 1.0, 1.0)).xyz;
+            rgb *= max(-normalize(ray).z, 0.0);
+#endif
+            weighted = gfCombineWhite(weighted, rgb);
+        }
+        float logLuminance = texelFetch(colortex7, coord, 0).r;
+#else
         float logLuminance = texelFetch(colortex7, pixel, 0).r;
+#endif
         logLuminance = clamp(logLuminance, logMin, logMax);
         float normalizedValue = (logLuminance - logMin) / max(logMax - logMin, 1e-6);
         uint binIndex = uint(min(int(normalizedValue * 64.0), 63));
         atomicAdd(localHistogram[binIndex], 1u);
     }
 
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE != 3
+    vec3 partial = gfReduceWhite(weighted);
+    if (localIndex == 0u)
+        imageStore(gfWhiteSums, ivec2(gl_WorkGroupID.xy), vec4(partial, 0.0));
+#endif
     barrier();
     if (localIndex < 64u)
     {

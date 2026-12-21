@@ -73,14 +73,13 @@ bool gfDhHasTranslucent(vec2 uv)
 
 // Preserve the native shadow map. Distant receivers must not sample its
 // clamped border beyond the existing shadow range.
-vec3 gfDhReceiveShadow(vec4 clip, vec3 playerPos, float bias)
+vec3 gfDhReceiveShadow(vec4 clip, vec3 playerPos, GfShadowReceiver receiver)
 {
     float distanceXZ = length(playerPos.xz);
-    if (distanceXZ >= shadowDistance || abs(clip.w) < 0.000001
-        || length(clip.xy) < 0.000001) return vec3(1.0);
+    if (distanceXZ >= shadowDistance || clip.w <= 1e-7) return vec3(1.0);
     vec3 ndc = distortShadowClipPos(clip.xyz) / clip.w;
     if (any(greaterThanEqual(abs(ndc), vec3(0.98)))) return vec3(1.0);
-    vec3 shadow = getSoftShadow(clip, bias);
+    vec3 shadow = gfReceiverShadow(clip, receiver, true);
     return mix(shadow, vec3(1.0), smoothstep(shadowDistance * 0.8, shadowDistance, distanceXZ));
 }
 

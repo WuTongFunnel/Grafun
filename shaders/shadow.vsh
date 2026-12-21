@@ -2,19 +2,92 @@
 #define GRAFUN_VERTEX_STAGE
 #include "/lib/09_vertex_common.glsl"
 #include "/lib/function.glsl"
-out vec2 texcoord;
-out vec4 glcolor;
-flat out float isWater; 
+out vec2 gfCasterTex;
+out vec4 gfCasterColor;
+flat out float gfCasterWater;
+out vec2 gfCasterXZ;
+#if GF_SHADOW_BIAS_TYPE != 0
+out vec3 gfCasterClip;
+#endif
 attribute vec4 mc_Entity;
-void main() {
-    calculateVertexCommon();
-   isWater = mc_Entity.y == 1.0 ? 1.0 : 0.0;
-  texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
-  glcolor = gl_Color;
-	vec4 p=ftransform();
-  p=shadowModelViewInverse*shadowProjectionInverse*p;
-vec4 fp=spherical_mapping(p);
- gl_Position = shadowProjection*shadowModelView*fp;
+#ifdef GF_VOXEL_RT
+out vec3 gfVoxelFlat;
+out float gfVoxelBlockLight;
+#endif
+#ifdef GF_DUAL_WATER_SHADOW
+#include "/lib/water_shadow_space.glsl"
+#include "/lib/water_shadow_layers.glsl"
+uniform int renderStage;
+out vec4 gfSecondVertex;
+flat out int gfSecondKind;
+out vec2 gfSecondPlane;
+out vec3 gfPreviousCoord;
+flat out vec3 gfPreviousLight;
 
-  gl_Position.xyz = distortShadowClipPos(gl_Position.xyz);
+// Project the caster itself, including camera-relative spherical bending,
+// into the view that produced the last surface. A stale tag means no cast.
+void gfProjectPreviousWater(vec3 p)
+{
+    int prev = frameCounter - 1;
+    if (imageLoad(gfWaterLayers, gfWaterHeader).r != gfWaterFrameTag(prev)) return;
+    vec3 previousLight, camera;
+    for (int i = 0; i < 3; ++i) {
+        previousLight[i] = gfWaterDepthAt(gfWaterHeader + ivec2(i+1, 0));
+        camera[i] = gfWaterDepthAt(gfWaterHeader + ivec2(i+4, 0));
+    }
+    vec3 activeLight = gfWaterActiveLightDirection();
+    vec3 move = cameraPosition - camera;
+    if (!(previousLight.y > 0.0) || dot(normalize(previousLight), activeLight) < 0.999 ||
+        any(greaterThanEqual(abs(move), vec3(shadowDistance)))) return;
+    vec3 pos = gfBendAt(p + move, camera.y);
+    mat3 frame = gfWaterShadowFrame(previousLight);
+    gfPreviousLight = frame[2];
+    gfPreviousCoord = vec3(gfWaterShadowPlaneAt(frame, pos, camera),
+                           gfWaterClipZ(frame, pos) * 0.5 + 0.5);
+}
+#endif
+
+void main()
+{
+    calculateVertexCommon();
+    gfCasterWater = mc_Entity.y == 1.0 ? 1.0 : 0.0;
+    gfCasterTex = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    gfCasterColor = gl_Color;
+    vec4 p = shadowModelViewInverse * shadowProjectionInverse * ftransform();
+#ifdef GF_VOXEL_RT
+    gfVoxelFlat = p.xyz;
+    vec2 lm = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
+    gfVoxelBlockLight = clamp((lm.x * 32.0 - 1.0) / 30.0, 0.0, 1.0);
+#endif
+    gfCasterXZ = p.xz + cameraPosition.xz;
+    vec4 fp = spherical_mapping(p);
+    gl_Position = shadowProjection * shadowModelView * fp;
+#if GF_SHADOW_BIAS_TYPE != 0
+    gfCasterClip = gl_Position.xyz;
+#endif
+    gl_Position.xyz = distortShadowClipPos(gl_Position.xyz);
+#ifdef GF_DUAL_WATER_SHADOW
+    // Capture opaque casters and the top of the liquid, never glass or sides.
+    bool translucent = renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT;
+    bool top = gfCasterWater > 0.5 && gl_Normal.y > 0.5;
+    vec3 activeLight = gfWaterActiveLightDirection();
+    gfSecondKind = translucent ? (top ? 2 : 0) : 1;
+    // The custom orthographic map must follow the same celestial body as
+    // Iris' current shadow pass, not the astronomical sun unconditionally.
+    if (activeLight.y <= 0.0) gfSecondKind = 0;
+    gfSecondVertex = vec4(0.0);
+    gfSecondPlane = vec2(0.0);
+    gfPreviousLight = vec3(0.0);
+    gfPreviousCoord = vec3(0.0);
+    if (gfSecondKind == 1) {
+        gfProjectPreviousWater(p.xyz);
+        if (gfPreviousLight.y <= 0.0) gfSecondKind = 0;
+    }
+    if (gfSecondKind != 0) {
+        mat3 frame = gfWaterShadowFrame(activeLight);
+        gfSecondPlane = gfWaterShadowPlane(frame, fp.xyz);
+        gfSecondVertex = vec4(gfWaterShadowPixel(gfSecondPlane),
+                              gfWaterClipZ(frame, fp.xyz), 2.0 / float(shadowMapResolution));
+    }
+#endif
 }

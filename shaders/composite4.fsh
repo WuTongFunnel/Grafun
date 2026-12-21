@@ -1,12 +1,44 @@
 
 #version 450 compatibility
+#define GF_READ_OCEAN_VIEW
 #include "/lib/function.glsl"
+#include "/lib/12_cloud.glsl"
+#include "/lib/scene_positions.glsl"
 #include "/lib/16_ground_fog.glsl"
+#if GF_WATER_RENDER_TYPE == 0
+#include "/lib/13_water_surface.glsl"
+#if defined(GF_WATER_REFRACTION) && !defined(GF_ANALYTIC_REFRACTION)
+#define GF_TRACE_OPAQUE
+#include "/lib/scene_trace.glsl"
+#endif
+#include "/lib/water_fog.glsl"
+#endif
 
 in vec2 texcoord;
 
 /* RENDERTARGETS: 0 */
 layout(location = 0) out vec4 finalcolor;
+
+vec3 gfSkyAirSegment(vec3 origin, vec3 target, vec3 color, float depth, int steps)
+{
+    vec3 direction = normalize(target - origin);
+    vec3 airOrigin = gfAirSamplePosition(origin);
+    target += airOrigin - origin;
+    origin = airOrigin;
+    vec3 skyColor;
+#ifdef SKY_VIEW_LUT
+    vec3 scattering = gfSampleSkyViewScattering(direction);
+    vec3 transmittance = onlyafterT(origin, direction);
+    skyColor = scattering + color * transmittance;
+#else
+    skyColor = atmosphere(origin, target, color, depth, steps);
+#ifdef AIRGLOW
+    skyColor += airglow(origin, direction);
+#endif
+#endif
+    skyColor = gfCloudSky(origin, direction, skyColor, false);
+    return gfSkyLocalFog(skyColor, origin, direction);
+}
 
 // Merge former composite3 into the same per-pixel execution as composite4.
 // Exactly the original composition formulas and ordering.
@@ -32,6 +64,64 @@ vec3 gfComposeTranslucentBeforeFog(vec4 materialFlags, vec4 color)
     return alphaColor * color.rgb + reflection * materialFlags.r;
 }
 
+#ifdef GF_WATER_REFRACTION
+#ifdef GF_ANALYTIC_REFRACTION
+// One plane intersection and one projection. Use a local horizontal bed
+// below water and a view-facing background plane above the interface.
+vec4 gfAnalyticHit(vec3 surface, vec3 dir, vec3 rear, bool intoWater)
+{
+    vec3 axis = intoWater ? -gfLocalUp(surface) : normalize(surface);
+    float cosine = dot(dir, axis);
+    if (cosine <= 0.001) return vec4(0.0);
+    float travel = dot(rear - surface, axis) / cosine;
+    if (travel <= 0.005 || travel > 2.0 * length(rear - surface) + 2.0)
+        return vec4(0.0);
+    vec4 clip = gbufferProjection * (gbufferModelView * vec4(surface + dir * travel, 1.0));
+    if (clip.w <= 0.0) return vec4(0.0);
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+#ifdef TAA
+    uv += 0.5 * djlitter;
+#endif
+    if (any(lessThan(uv, vec2(0))) || any(greaterThanEqual(uv, vec2(1)))) return vec4(0.0);
+    ivec2 px = ivec2(uv * vec2(textureSize(colortex15, 0)));
+    vec4 candidate = texelFetch(colortex15, px, 0);
+    if (candidate.a <= 0.0 || dot(candidate.xyz - surface, axis) <= 0.0)
+        return vec4(0.0);
+    if (intoWater && texelFetch(colortex8, px, 0).b <= 0.5) return vec4(0.0);
+    return vec4(uv, travel, 1.0);
+}
+#endif
+
+vec3 gfTraceIntoAir(vec3 surface, vec3 dir, vec3 rear, bool backSky, bool showSun, out bool visibleSun)
+{
+    visibleSun = false;
+#ifdef GF_ANALYTIC_REFRACTION
+    if (!backSky) {
+        vec4 hit = gfAnalyticHit(surface, dir, rear, false);
+        vec2 uv = hit.w > 0.5 ? hit.xy : texcoord;
+        vec3 endpoint = hit.w > 0.5 ? surface + dir * hit.z : rear;
+        float skylight = textureLod(colortex1, uv, 0.0).g;
+        return groundFog(textureLod(colortex0, uv, 0.0).rgb, surface, endpoint, skylight * skylight);
+    }
+#else
+    vec4 hit = gfTraceScene(surface, dir, 392.0, 0.12, 256);
+    if (hit.w > 0.5) {
+        vec3 color = textureLod(colortex0, hit.xy, 0.0).rgb;
+        float skylight = textureLod(colortex1, hit.xy, 0.0).g;
+        return groundFog(color, surface, surface + dir * hit.z, skylight * skylight);
+    }
+#endif
+    // Only a sky miss can expose the disc selected by the flat interface.
+    // Do not test the wave-refracted sky ray for another copy of the sun.
+    visibleSun = showSun;
+    vec3 skyColor = gfSkyBackgroundDisc(dir, vec2(0.0), 1.0, 0.0, showSun).rgb;
+    vec4 planet = renderEarth(surface, dir);
+    if (planet.a > 0.5 && !showSun) skyColor = planet.rgb;
+    return gfSkyAirSegment(surface, surface + dir, skyColor, 1.0, 64);
+}
+
+#endif
+
 void main()
 {
     // colortex0 is the pre-composite3 color. Reuse per-pixel results locally.
@@ -48,8 +138,7 @@ void main()
     bool backSky = depth1 >= 0.999999;
     bool hasTransparentLayer = depth0 != depth1;
 
-    // Only groundFog() consumes this intensity. No G-buffer light reads
-    // in the default (disabled) ground-fog configuration.
+    // Only local fog uses the skylight intensity.
     float opaqueLight = 0.0;
 #if GF_GROUND_FOG_ENABLED != 0
     opaqueLight = pow(texture(colortex1, texcoord).g, 2.0);
@@ -57,7 +146,7 @@ void main()
 
 #ifdef DISTANT_HORIZONS
 
-    bool dhFront = gfDhFrontAt(texcoord);
+
     bool dhTranslucent = gfDhHasTranslucent(texcoord);
 
     frontSky = gfDhFrontSky(texcoord);
@@ -66,35 +155,23 @@ void main()
 
 #endif
 
-    // The optional ground fog is disabled by default. For a non-sky,
-    // non-translucent pixel, groundFog(sceneColor, ...) is an identity,
-    // and AIRGLOW also only affects sky. Avoid fetching world position,
-    // material ID and reconstructing any ray for these opaque pixels.
-#if GF_GROUND_FOG_ENABLED == 0
-    if (!frontSky && !hasTransparentLayer)
-    {
-        finalcolor = vec4(sceneColor, 1.0);
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec3 pixel_world_pos0 = gfFrontPosition(pixel);
+
+#if GF_WATER_RENDER_TYPE == 0
+    // Underwater opaque hits have no air segment. For a visible water
+    // interface, apply the eye segment after reflection in composite6.
+    if (isEyeInWater == 1 && !frontSky && !hasTransparentLayer) {
+#if defined(GF_SEPARATE_REFLECTION_FOG)
+        // Alpha 2 marks unfogged underwater opaque radiance until composite6.
+        finalcolor = vec4(sceneColor, 2.0);
+#else
+        finalcolor = vec4(gfWaterFog(sceneColor, vec3(0.0), pixel_world_pos0, false), 1.0);
+#endif
         return;
     }
+
 #endif
-
-    vec3 pixel_world_pos0 = texture(colortex15, texcoord).rgb;
-#ifdef DISTANT_HORIZONS
-    if (dhFront)
-    {
-        float dhDepth0 = textureLod(dhDepthTex0, texcoord, 0.0).r;
-        pixel_world_pos0 = gfDhPlayerPosition(texcoord, dhDepth0);
-    }
-#endif
-
-// Do not display or sample the lower-hemisphere sky when the camera is
-// below Minecraft sea level. This also bypasses Sky-View LUT sampling.
-if (frontSky && gfShouldBlockLowerHemisphereSky(pixel_world_pos0))
-{
-    finalcolor = vec4(0.0, 0.0, 0.0, 1.0);
-    return;
-}
-
 const int ATMOSPHERE_STEPS = 64;
 
 // The sky is generated ONLY here (not inside atmosphere()).
@@ -111,37 +188,17 @@ if (frontSky)
 vec3 result;
 bool isWater = materialFlags.b > 0.5;
 
-// Shared rear-surface reconstruction only for pixels that actually have a
-// translucent foreground. Opaque/sky pixels completely skip the inverse MVP.
+// composite1 keeps the rear position even when water covers this pixel.
 if (hasTransparentLayer && !frontSky)
 {
-    vec4 ndc1 = vec4(
-        texcoord * 2.0 - 1.0,
-        depth1 * 2.0 - 1.0,
-        1.0
-    );
-
-    vec4 viewPos1 = gbufferProjectionInverse * ndc1;
-    viewPos1 /= viewPos1.w;
-
-    vec3 pixel_world_pos1 =
-        (gbufferModelViewInverse * viewPos1).xyz;
-
+    vec3 pixel_world_pos1 = texelFetch(colortex15, pixel, 0).xyz;
 #ifdef DISTANT_HORIZONS
-    if (gfDhOpaqueAt(texcoord))
-    {
-        float dhDepth1 = textureLod(dhDepthTex1, texcoord, 0.0).r;
-        pixel_world_pos1 = gfDhPlayerPosition(texcoord, dhDepth1);
-    }
     backSky = gfDhOpaqueSky(texcoord);
 #endif
     if (isWater)
 {
-    // White, unabsorbing transmission. Do NOT fog two overlapping segments
-    // or add the diffuse translucent layer (the old branch double-counted it).
-    // A continuous ray through the transparent surface sees the opaque/sky
-    // background and receives exactly one fog segment: sky atmosphere for a
-    // sky background, or independent ground fog for a non-sky background.
+#if GF_WATER_RENDER_TYPE == 0
+    // Depth pairs approximate the water path along the unrefracted ray.
     vec3 rayDirection = pixel_world_pos0;
     if (dot(rayDirection, rayDirection) <= 1e-8)
         rayDirection = pixel_world_pos1;
@@ -149,6 +206,69 @@ if (hasTransparentLayer && !frontSky)
         rayDirection = vec3(0.0, 1.0, 0.0);
     rayDirection = normalize(rayDirection);
 
+    if (isEyeInWater == 1) {
+        bool visibleSun = false;
+#ifdef GF_DUAL_WATER_SHADOW
+        // Select the disc before waves can bend the ray or trigger TIR.
+        vec3 flatAir = gfFlatWaterAirRay(rayDirection);
+        bool showSun = sun_world.y > 0.0 && gfInsideSunDisc(flatAir);
+#endif
+#ifndef GF_WATER_REFRACTION
+        vec3 straight = sceneColor;
+        if (backSky) {
+            vec3 skyDir = rayDirection;
+#ifdef GF_DUAL_WATER_SHADOW
+            if (showSun) skyDir = normalize(flatAir);
+#else
+            bool showSun = gfInsideSunDisc(rayDirection);
+#endif
+            visibleSun = showSun;
+            straight = gfSkyBackgroundDisc(skyDir, texcoord, 1.0, 0.0, showSun).rgb;
+            vec4 planet = renderEarth(pixel_world_pos0, skyDir);
+            if (planet.a > 0.5 && !showSun) straight = planet.rgb;
+            straight = gfSkyAirSegment(pixel_world_pos0, pixel_world_pos0 + skyDir,
+                                  straight, 1.0, ATMOSPHERE_STEPS);
+        } else {
+            straight = groundFog(straight, pixel_world_pos0, pixel_world_pos1, opaqueLight);
+        }
+        finalcolor = vec4(straight, 1.0);
+#else
+        vec3 airDir;
+#ifdef GF_DUAL_WATER_SHADOW
+        if (showSun) {
+            airDir = flatAir;
+        } else
+#else
+        const bool showSun = false;
+#endif
+        {
+            vec3 normal = textureLod(colortex5, texcoord, 0.0).xyz * 2.0 - 1.0;
+            if (dot(normal, rayDirection) > 0.0) normal = -normal;
+            normal = grafunWaterNormal(normal, pixel_world_pos0);
+            airDir = refract(rayDirection, normal, 1.0 / gfAirWaterEta);
+        }
+        vec3 transmitted = vec3(0.0);
+#ifndef GF_DUAL_WATER_SHADOW
+        if (backSky && gfInsideSunDisc(rayDirection)) {
+            visibleSun = true;
+            vec3 sun = skybackground(rayDirection, texcoord, 1.0, 0.0).rgb;
+            transmitted = gfSkyAirSegment(pixel_world_pos0, pixel_world_pos0 + rayDirection,
+                                     sun, 1.0, ATMOSPHERE_STEPS);
+        } else
+#endif
+        if (dot(airDir, airDir) > 0.5)
+            transmitted = gfTraceIntoAir(pixel_world_pos0, normalize(airDir), pixel_world_pos1,
+                                         backSky, showSun, visibleSun);
+        finalcolor = vec4(transmitted, 1.0);
+#endif
+#ifdef Sun_Bloom
+        // Tag only an unobstructed solar disc. Alpha 1/2 keeps its fog meaning.
+        if (visibleSun) finalcolor.a = -1.0;
+#endif
+        return;
+    }
+
+#ifndef GF_WATER_REFRACTION
     vec3 backgroundColor = backSky
         ? sky(texcoord, 1.0, camera_r).rgb
         : sceneColor;
@@ -163,25 +283,53 @@ if (hasTransparentLayer && !frontSky)
 
     if (backSky)
     {
-        // Sky remains on the original atmospheric path; local ground fog is
-        // never evaluated for a sky background.
-        result = atmosphere(
-            vec3(0.0),
-            rayDirection,
+        // Start sky scattering at the interface to avoid counting the air leg twice.
+        result = gfSkyAirSegment(
+            pixel_world_pos0,
+            pixel_world_pos0 + rayDirection,
             backgroundColor,
             1.0,
             ATMOSPHERE_STEPS
         );
     }
     else
-    {
-        result = groundFog(
-            backgroundColor,
-            vec3(0.0),
-            pixel_world_pos1,
-            opaqueLight
-        );
+        result = gfWaterFog(backgroundColor, pixel_world_pos0, pixel_world_pos1, true);
+#else
+    vec3 n = textureLod(colortex5, texcoord, 0.0).xyz * 2.0 - 1.0;
+    if (dot(n, rayDirection) > 0.0) n = -n;
+    n = grafunWaterNormal(normalize(n), pixel_world_pos0);
+    vec3 transmitted = refract(rayDirection, n, gfAirWaterEta);
+    float waterLength = length(pixel_world_pos1) - length(pixel_world_pos0);
+    bool found = false;
+    if (!backSky && waterLength > 1e-5) {
+#ifdef GF_ANALYTIC_REFRACTION
+        vec4 hit = gfAnalyticHit(pixel_world_pos0, transmitted, pixel_world_pos1, true);
+#else
+        float reach = max(waterLength, min(120.0, waterLength * 1.6 + 2.0));
+        vec4 hit = gfTraceScene(pixel_world_pos0, transmitted, reach, 0.15, 256);
+#endif
+        found = hit.w > 0.5 && textureLod(colortex8, hit.xy, 0.0).b > 0.5;
+        if (found)
+            result = gfWaterFog(textureLod(colortex0, hit.xy, 0.0).rgb, pixel_world_pos0,
+                                pixel_world_pos0 + transmitted * hit.z, true);
     }
+    // No rear geometry or invalid screen hit: replace the whole transmission leg.
+    if (!found) result = gfDeepWaterFallback(pixel_world_pos0, transmitted);
+#endif
+#else
+        // Straight alpha over the unbent scene, including sky seen from below.
+        vec3 background = sceneColor;
+        if (backSky) {
+            vec3 dir = normalize(pixel_world_pos0);
+            background = sky(texcoord, 1.0, camera_r).rgb;
+            vec4 planet = renderEarth(vec3(0.0), dir);
+            if (planet.a > 0.5) background = planet.rgb;
+            background = gfSkyAirSegment(vec3(0.0), dir, background, 1.0, ATMOSPHERE_STEPS);
+        }
+        result = mix(background, texture(colortex9, texcoord).rgb, materialFlags.r);
+        if (!backSky)
+            result = groundFog(result, vec3(0.0), pixel_world_pos0, opaqueLight);
+#endif
     }
     else
     {
@@ -223,7 +371,7 @@ if (hasTransparentLayer && !frontSky)
         if (backSky)
         {
             // A sky segment keeps the original atmosphere renderer.
-            backSegmentColor = atmosphere(
+            backSegmentColor = gfSkyAirSegment(
                 pixel_world_pos0,
                 pixel_world_pos0 + backDirection,
                 backColor,
@@ -256,15 +404,7 @@ else
     {
 #ifdef SKY_VIEW_LUT
         vec3 rayDirection = normalize(pixel_world_pos0);
-        // Metadata was written in this frame's deferred1 pass. Use the
-        // horizon angle from the actual baked LUT even if it was reused.
-        float bakedHorizon = texelFetch(colortex13, ivec2(2, 0), 0).a;
-        vec2 uv = gfSkyViewDirectionToUVWithHorizon(rayDirection, bakedHorizon);
-        vec3 skyViewScattering = vec3(0.0);
-
-        // Match H2020 sub-texel coordinates used by the Sky-View baker.
-        if (uv.y >= 0.0 && uv.y <= 1.0)
-            skyViewScattering = texture(colortex13, gfSkyViewUnitToSubUV(uv)).rgb;
+        vec3 skyViewScattering = gfSampleSkyViewScattering(rayDirection);
 
         // If the view hits the solid Earth, attenuate only the camera-to-ground
         // segment; never sample atmospheric transmittance through the planet.
@@ -291,6 +431,9 @@ else
             1.0,
             ATMOSPHERE_STEPS
         );
+#ifdef AIRGLOW
+        result += airglow(vec3(0.0), normalize(pixel_world_pos0));
+#endif
 #endif
     }
     else
@@ -306,12 +449,9 @@ else
 }
 
 finalcolor = vec4(result, 1.0);
-   // finalcolor.rgb= cloud(vec3(0),pixel_world_pos0,finalcolor.rgb, 1);
-#ifdef AIRGLOW
-   if(frontSky)
-   {
-       vec3 airglowColor = airglow(vec3(0.0), normalize(pixel_world_pos0));
-       finalcolor.rgb += airglowColor;
-   }
-#endif
+
+    if (frontSky)
+        finalcolor.rgb = gfCloudSky(vec3(0.0), normalize(pixel_world_pos0), finalcolor.rgb, false);
+    if (frontSky)
+        finalcolor.rgb = gfSkyLocalFog(finalcolor.rgb, vec3(0.0), normalize(pixel_world_pos0));
 }

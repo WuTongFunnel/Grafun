@@ -4,6 +4,7 @@
 #include "/lib/00_globals.glsl"
 #include "/lib/11_TAA.glsl"
 
+#ifdef TAA
 #ifdef GRAFUN_VERTEX_STAGE
 
 // The main triangle remains the only rasterized triangle. Store P/w and 1/w
@@ -80,5 +81,6 @@ vec3 gfSamplePreJitter3D()
 }
 
 #endif // GRAFUN_VERTEX_STAGE
+#endif // TAA
 
 #endif // GRAFUN_PREJITTER3D_GLSL

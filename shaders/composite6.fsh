@@ -1,12 +1,24 @@
 #version 450 compatibility
 #include "/lib/function.glsl"
-#include "/lib/13_water_surface.glsl"
+#include "/lib/scene_positions.glsl"
+#include "/lib/16_ground_fog.glsl"
+#if GF_WATER_RENDER_TYPE == 0
+#include "/lib/water_fog.glsl"
+#endif
+
 in vec2 texcoord;
 /* RENDERTARGETS: 0,7 */
 layout(location = 0) out vec4 finalcolor;
 layout(location = 1) out vec4 Lcolor;
 void main() {
 vec4 currentScene = texture(colortex0, texcoord);
+#if defined(GF_SEPARATE_REFLECTION_FOG)
+    // Restore the direct camera path before exposure and material compositing.
+    if (isEyeInWater == 1 && currentScene.a > 1.5) {
+        vec3 receiver = texelFetch(colortex15, ivec2(gl_FragCoord.xy), 0).xyz;
+        currentScene = vec4(gfWaterFog(currentScene.rgb, vec3(0.0), receiver, false), 1.0);
+    }
+#endif
 vec3 hdr = max(currentScene.rgb, vec3(0.0));
 
 float luminance = (E(hdr));
@@ -28,46 +40,52 @@ if(texture(depthtex0, texcoord).r==1.0)
           bool isWater = materialFlags.b > 0.5;
           if (isWater)
           {
+#if GF_WATER_RENDER_TYPE == 0
               // Reflection is already premultiplied by the Fresnel coefficient
               // in composite5. The water has NO diffuse term.
-              vec3 worldPos = texture(colortex15, texcoord).rgb;
-#ifdef DISTANT_HORIZONS
-              if (gfDhFrontAt(texcoord))
-              {
-                  float d = textureLod(dhDepthTex0, texcoord, 0.0).r;
-                  worldPos = gfDhPlayerPosition(texcoord, d);
-              }
+              vec3 transmission = currentScene.rgb;
+#ifdef DEBUG_HIDE_UNDERWATER
+              if (isEyeInWater == 0) transmission = vec3(0.0);
 #endif
-              vec3 baseNormal = normalize(texture(colortex5, texcoord).rgb * 2.0 - 1.0);
-#ifdef Realtime_Sky
-              vec3 p = worldPos + cameraPosition;
-              vec3 up = vec3(0.0, 1.0, 0.0);
-              vec3 surfaceUp = normalize(p - gfEarthCenterWorld);
-              vec3 axis = cross(up, surfaceUp);
-              if (dot(axis, axis) > 1e-12)
-                  baseNormal = rotateVectorAroundAxis(baseNormal,
-                       normalize(axis), acos(clamp(dot(up, surfaceUp),-1.0,1.0)));
-#endif
-              if (dot(worldPos, worldPos) > 1e-8 &&
-                  dot(-normalize(worldPos), baseNormal) < 0.0)
-                  baseNormal = -baseNormal;
-              vec3 waveNormal = grafunWaterNormal(baseNormal, worldPos);
-              float waterDepth = grafunWaterDepth(texcoord, worldPos);
-              vec2 refractUV = grafunWaterRefractionUV(
-                  texcoord, worldPos, baseNormal, waveNormal, waterDepth);
-              vec3 transmission = texture(colortex0, refractUV).rgb;
-              transmission = grafunWaterTransmission(transmission, waterDepth);
-
+#ifdef GRAFUN_REFLECTIONS
               vec4 reflectResult = texture(colortex12, texcoord);
+#ifdef DEBUG_HIDE_WATER_REFLECTION
+              reflectResult.rgb = vec3(0.0); // Preserve Fresnel in alpha.
+#endif
+#else
+              vec4 reflectResult = vec4(0.0);
+#endif
               float F = clamp(reflectResult.a, 0.0, 1.0);
-              vec3 combined = transmission * (1.0 - F) + reflectResult.rgb;
-              // Foam is optional and disabled by default.
-              finalcolor.rgb = grafunWaterFoam(combined, waterDepth, worldPos);
+              finalcolor.rgb = transmission * (1.0 - F) + reflectResult.rgb;
+              if (isEyeInWater == 1) {
+                  vec3 surface = gfFrontPosition(ivec2(gl_FragCoord.xy));
+#ifdef Sun_Bloom
+                  // The lens reads only the visible disc's interface transmission.
+                  // Its RGB source is light_color, separate from reflected and fog light.
+                  if (currentScene.a < -0.5) finalcolor.a = -(1.0 - F);
+#endif
+                  finalcolor.rgb = gfWaterFog(finalcolor.rgb, vec3(0.0), surface, true);
+              }
+              else {
+                  // Only a real translucent foreground needs this segment.
+                  // Opaque pixels have already received air fog in composite4.
+                  ivec2 px = ivec2(gl_FragCoord.xy);
+                  vec4 surface = texelFetch(colortex4, px, 0);
+                  if (surface.a > 0.0) {
+                      float skyLight = texelFetch(colortex1, px, 0).g;
+                      finalcolor.rgb = groundFog(finalcolor.rgb, vec3(0.0),
+                                                 surface.xyz, skyLight * skyLight);
+                  }
+              }
               // Update exposure statistics for the actual water result.
               float waterL = max(E(max(finalcolor.rgb, vec3(0.0))), 1e-10);
               Lcolor = vec4(log2(waterL), 0.0, 0.0, 1.0);
+#endif
               return;
           }
+#ifndef GRAFUN_REFLECTIONS
+          return;
+#endif
           if (alpha_g > 0.5) {
         return;
     }
@@ -101,9 +119,6 @@ for(float i = yMin; i <= yMax; i += dy)
 }
 vec4 avgColor = testcolor / max(count, 1.0);
 vec3 reflect_color=avgColor.rgb;
-#if REFLECTION_STRENGTH != 100
-    reflect_color *= isWater ? min(float(REFLECTION_STRENGTH) / 100.0, 1.0) : float(REFLECTION_STRENGTH) / 100.0;
-#endif
  if (alpha_t < 0.001&&wetness>0.01) {
     finalcolor.rgb+=wetness*reflect_color;
         return;

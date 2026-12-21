@@ -1,6 +1,9 @@
 #version 450 compatibility
 #include "/lib/function.glsl"
 
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE == 3
+#include "/lib/white_card.glsl"
+#endif
 uniform float nightVision;
 in vec2 texcoord;
 
@@ -19,6 +22,26 @@ void main()
 
     // Preserve the rest of the small colortex14 cache.
     color = texelFetch(colortex14, pixel, 0);
+
+#ifdef GF_AUTO_WHITE_BALANCE
+    if (all(equal(pixel, ivec2(7, 1)))) {
+#if GF_WHITE_BALANCE_TYPE == 3
+        vec3 target = gfWhiteCardTarget(texelFetch(cSampler2, ivec2(7, 0), 0).rgb);
+#else
+        vec3 target = texelFetch(cSampler2, ivec2(0), 0).gba;
+#endif
+        bool valid = frameCounter > 0 && color.a == 1.0 &&
+                     all(greaterThanEqual(color.rgb, vec3(0.0))) &&
+                     all(lessThan(color.rgb, vec3(14.0)));
+        if (any(greaterThan(target, vec3(0.0)))) {
+            vec3 adapted = valid ? mix(color.rgb, target, float(EXPOSURE_ADAPTATION) / 100.0) : target;
+            color = vec4(adapted, 1.0);
+        } else if (!valid) {
+            color = vec4(1.0, 1.0, 1.0, 0.0);
+        }
+        return;
+    }
+#endif
 
 #ifdef TAA
     // Snapshot the previous frame's saved jitter before replacing (5,1)

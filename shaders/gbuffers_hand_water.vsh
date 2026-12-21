@@ -9,12 +9,16 @@ out vec4 glcolor;
 out vec3 normal;
 void main() {
 	vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
+#ifdef TAA
  vec3 gfViewPosition = gfBuildViewPosition(viewPos);
+#endif
  gl_Position = ftransform();
  #ifdef TAA
  gl_Position.xy += djlitter * gl_Position.w;
  #endif
+#ifdef TAA
     gfStorePreJitter3D(gfViewPosition, gl_Position.w);
+#endif
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
 	lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
 	lmcoord = lmcoord / (30.0 / 32.0) - (1.0 / 32.0);

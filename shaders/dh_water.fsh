@@ -1,7 +1,6 @@
 
 #version 450 compatibility
 #include "/lib/19_prejitter3d.glsl"
-const bool colortex6Clear = true;
 #include "/lib/function.glsl"
 
 in vec2 lmcoord;
@@ -11,17 +10,25 @@ flat in float isWater;
 
 uniform float far;
 
+#ifdef TAA
 /* RENDERTARGETS: 3,4,5,8,6 */
+#else
+/* RENDERTARGETS: 3,4,5,8 */
+#endif
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 lightmapData;
 layout(location = 2) out vec4 encodedNormal;
 layout(location = 3) out vec4 alpha;
+#ifdef TAA
 layout(location = 4) out vec4 prevJitter3D;
+#endif
 
 void main()
 {
     // Store the interpolated 3D value at this fragment (texcoord); no offset.
+#ifdef TAA
     vec3 preJitterPosition = gfSamplePreJitter3D();
+#endif
 
 #ifdef DISTANT_HORIZONS
     vec2 uv = gl_FragCoord.xy / vec2(viewWidth, viewHeight);
@@ -52,8 +59,15 @@ void main()
     if (glcolor.a < 0.001)
         discard;
 
-    color = isWater > 0.5 ? vec4(1.0) : vec4(glcolor.rgb, 1.0);
-
+    // Distant Horizons provides vertex tint and opacity, no atlas UVs.
+    color = vec4(glcolor.rgb, 1.0);
+    alpha = vec4(glcolor.a, 0.0, isWater > 0.5 ? 1.0 : 0.0, 1.0);
+#if GF_WATER_RENDER_TYPE == 0
+    if (isWater > 0.5) {
+        color = vec4(1.0);
+        alpha.r = 1.0;
+    }
+#endif
     lightmapData = vec4(lmcoord, 0.0, 1.0);
 
     encodedNormal = vec4(
@@ -61,12 +75,7 @@ void main()
         1.0
     );
 
-    // Match native water: R = reflection eligibility, B = water material flag.
-    alpha = vec4(
-        isWater > 0.5 ? 1.0 : glcolor.a,
-        0.0,
-        isWater > 0.5 ? 1.0 : 0.0,
-        1.0
-    );
+#ifdef TAA
     prevJitter3D = vec4(preJitterPosition, 3.0);
+#endif
 }

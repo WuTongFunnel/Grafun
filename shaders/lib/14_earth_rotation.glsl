@@ -1,31 +1,18 @@
 #ifndef GRAFUN_EARTH_ROTATION_GLSL
 #define GRAFUN_EARTH_ROTATION_GLSL
 
-// ---------------------------------------------------------------------------
-// Stateful Earth rotation, independent of latitude/longitude singularities.
-// Existing colortex10: RGBA32F, colortex10Clear=false, TAA temporal history.
-// Only composite9 writes the Earth quaternion and its frame marker.
-// composite4 reads the same old state + current frame displacement.
-//
-// World +X: geographic west (the user's negative-east convention).
-// World -Z: north.  At the starting location, local basis=(-X,+Y,-Z).
-// ---------------------------------------------------------------------------
-uniform vec3 previousCameraPosition;
-const ivec2 GF_EARTH_ROTATION_PIXEL = ivec2(0, 0);
-const ivec2 GF_EARTH_MARKER_PIXEL   = ivec2(1, 0);
-const vec3 GF_EARTH_MARKER = vec3(17321.0, 24567.0, 31415.0);
+// Row 0 of the RGBA32F sky LUT uses alpha 0..13 for sky metadata.
+// Alpha 14..26 stores the pose, its rounding residual, camera XZ and a tag.
+// deferred1 updates these even when the scattering RGB is reused.
+const int GF_EARTH_STATE_X = 14;
+const float GF_EARTH_SIGNATURE = 1048576.0 + float(EARTH_RADIUS_SCALE);
 
-vec4 gfEarthQuatMul(vec4 a, vec4 b)
+vec4 gfReadEarthState(int offset)
 {
-    return vec4(
-        a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz),
-        a.w * b.w - dot(a.xyz, b.xyz)
-    );
-}
-
-vec4 gfEarthQuatNormalize(vec4 q)
-{
-    return q * inversesqrt(max(dot(q, q), 1e-30));
+    vec4 value;
+    for (int i = 0; i < 4; ++i)
+        value[i] = texelFetch(colortex13, ivec2(GF_EARTH_STATE_X + offset + i, 0), 0).a;
+    return value;
 }
 
 vec3 gfEarthRotateVector(vec4 q, vec3 v)
@@ -34,51 +21,72 @@ vec3 gfEarthRotateVector(vec4 q, vec3 v)
     return v + q.w * t + cross(q.xyz, t);
 }
 
-// The increment is expressed in the camera's transported LOCAL frame.
-// Angle = (path length / effective Minecraft globe radius).
-vec4 gfEarthLocalStep(vec2 movementXZ)
-{
-    float lengthXZ = length(movementXZ);
-    if (lengthXZ < 1e-7)
-        return vec4(0.0, 0.0, 0.0, 1.0);
+#ifdef GF_EARTH_ADVANCE
+// Only the two fullscreen vertex passes before the sky LUT flip advance it.
+uniform ivec3 cameraPositionInt;
+uniform vec3 cameraPositionFract;
 
-    // Use half-angle periodicity for numerical stability during teleports.
-    float halfAngle = 0.5 * mod(lengthXZ / max(MC_r, 1e-6), 2.0 * PI);
-    vec3 axis = vec3(movementXZ.y, 0.0, -movementXZ.x) / lengthXZ;
-    return vec4(axis * sin(halfAngle), cos(halfAngle));
+dvec4 gfEarthQuatMul(dvec4 a, dvec4 b)
+{
+    return dvec4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz),
+                 a.w * b.w - dot(a.xyz, b.xyz));
 }
 
-// Reset case: when history is missing, use a deterministic single great-circle
-// path from (0,0) to current camera XZ. It cannot reconstruct traveled loops.
-vec4 gfEarthInitialPose()
+// The increment is expressed in the transported local frame.
+// World +X is west, -Z is north. Reduce long journeys before float trig.
+dvec4 gfEarthLocalStep(dvec2 travel)
 {
-    vec4 base = vec4(0.0, 1.0, 0.0, 0.0); // 180-degree rotation around Y
-    return gfEarthQuatNormalize(
-        gfEarthQuatMul(base, gfEarthLocalStep(cameraPosition.xz))
-    );
+    // At walking speed sin(float(halfAngle)) can round to zero on the GPU.
+    // Evaluate sin(h)/h and cos(h) directly for small steps, including zero.
+    dvec3 halfTurn = dvec3(travel.y, 0.0, -travel.x) * (0.5lf / double(MC_r));
+    double h2 = dot(halfTurn, halfTurn);
+    if (h2 < 1e-4lf)
+    {
+        double sinc = 1.0lf - h2 * (1.0lf / 6.0lf - h2 / 120.0lf);
+        double cosine = 1.0lf - h2 * (0.5lf - h2 / 24.0lf);
+        return dvec4(halfTurn * sinc, cosine);
+    }
+
+    const double tau = 6.283185307179586lf;
+    double h = sqrt(h2);
+    double angle = mod(2.0 * h, tau);
+    if (angle > 0.5 * tau)
+        angle -= tau;
+    float halfAngle = float(0.5 * angle);
+    dvec3 axis = halfTurn / h;
+    return dvec4(axis * double(sin(halfAngle)), double(cos(halfAngle)));
 }
 
-vec4 gfEarthFramePose()
+vec4 gfAdvanceEarthPose(out vec4 residual, out vec4 cameraXZ)
 {
-    if (frameCounter <= 0)
-        return gfEarthInitialPose();
+    // Preserve Iris's unshifted sub-block position even beyond 2^24 blocks.
+    vec2 whole = vec2(cameraPositionInt.xz);
+    cameraXZ = vec4(whole, vec2(cameraPositionInt.xz - ivec2(whole)) + cameraPositionFract.xz);
+    float tag = texelFetch(colortex13, ivec2(GF_EARTH_STATE_X + 12, 0), 0).a;
+    vec4 high = gfReadEarthState(0);
+    residual = gfReadEarthState(4);
+    vec4 last = gfReadEarthState(8);
+    bool valid = tag == GF_EARTH_SIGNATURE && abs(dot(high, high) - 1.0) < 1e-5
+              && all(lessThan(abs(residual), vec4(1e-6)))
+              && !any(isnan(last)) && !any(isinf(last));
 
-    vec4 tag  = texelFetch(colortex10, GF_EARTH_MARKER_PIXEL, 0);
-    vec4 oldQ = texelFetch(colortex10, GF_EARTH_ROTATION_PIXEL, 0);
+    // On initialization, follow a single great circle from the atlas origin.
+    dvec4 pose = dvec4(0.0, 1.0, 0.0, 0.0);
+    dvec2 travel = dvec2(cameraXZ.xy) + dvec2(cameraXZ.zw);
+    if (valid)
+    {
+        if (all(equal(cameraXZ, last)))
+            return high;
+        pose = dvec4(high) + dvec4(residual);
+        travel -= dvec2(last.xy) + dvec2(last.zw);
+    }
 
-    int expectedFrame = (frameCounter - 1) % 65536;
-    bool tagValid = all(equal(tag.xyz, GF_EARTH_MARKER)) &&
-                    abs(tag.w - float(expectedFrame)) < 0.25;
-    float qLength2 = dot(oldQ, oldQ);
-    bool qValid = !any(isnan(oldQ)) && !any(isinf(oldQ)) &&
-                  qLength2 > 0.9 && qLength2 < 1.1;
-    if (!tagValid || !qValid)
-        return gfEarthInitialPose();
-
-    vec2 delta = cameraPosition.xz - previousCameraPosition.xz;
-    return gfEarthQuatNormalize(
-        gfEarthQuatMul(oldQ, gfEarthLocalStep(delta))
-    );
+    // A walking step on a full-size Earth can be smaller than one float ULP.
+    dvec4 nextPose = normalize(gfEarthQuatMul(pose, gfEarthLocalStep(travel)));
+    precise vec4 rounded = vec4(nextPose);
+    residual = vec4(nextPose - dvec4(rounded));
+    return rounded;
 }
+#endif
 
 #endif

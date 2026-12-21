@@ -2,6 +2,12 @@
 #define GRAFUN_GLOBAL_UNIFORMS_GLSL
 
 #include "/lib/setting.glsl"
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE == 3
+#define GF_SKY_CARD
+#endif
+#if !defined(Realtime_Skylight) && !defined(GF_VOXEL_RT)
+#define GF_SKY_FACES
+#endif
 const float shadowDistance = 512; // [64 128 256 384 512 768 1024]
 // defines the total radius in which we sample (in pixels)
 #define SHADOW_RADIUS 2// [0.00 0.125 0.25 0.50 0.75 1.00 1.50 2.00 3.00 4.00]
@@ -20,9 +26,14 @@ const bool shadowtex0Nearest = true;
 const bool shadowtex1Nearest = true;
 const float sunPathRotation=rotation;
 const bool shadowcolor0Nearest = true;
+#if GF_SHADOW_BIAS_TYPE == 1
+const bool shadowcolor1Nearest = true;
+uniform sampler2D shadowcolor1;
+#endif
 uniform mat4 gbufferModelViewInverse;
 uniform mat4 gbufferProjectionInverse;
 uniform mat4 shadowModelView;
+uniform vec3 shadowLightPosition; // Iris: active shadow-casting celestial body (sun by day, moon by night), view space
 uniform mat4 shadowModelViewInverse;
 uniform mat4 shadowProjectionInverse;
 uniform mat4 shadowProjection;
@@ -39,14 +50,15 @@ uniform sampler2D colortex2;
 uniform sampler2D colortex3;
 uniform sampler2D colortex4;
 uniform sampler2D colortex5;
+#ifdef TAA
 uniform sampler2D colortex6;
+#endif
 uniform sampler2D colortex7;
 uniform sampler2D colortex8;
 uniform sampler2D colortex9;
 
-#define RGBA32F 0x8814
-const int colortex10Format = RGBA32F;
-const int colortex13Format = RGBA32F;
+// Format directives live in the fragment programs. Iris needs symbolic
+// format names, not the numeric OpenGL enum after macro expansion.
 // SkyView LUT is history: do not clear either Iris buffer each frame.
 const bool colortex13Clear = false;
 const bool colortex10Clear = false;

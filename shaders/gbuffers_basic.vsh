@@ -10,16 +10,15 @@ out vec4 glcolor;
 out vec3 normal;
 void main() {
     calculateVertexCommon();
-	vec4 p= gl_Vertex;
-vec4 fp=spherical_mapping(p);
- vec4 viewPos = gbufferModelView * fp;
- gl_Position = gbufferProjection * viewPos;
- vec3 gfWorldPosition = gfCartesianPosition(fp);
- #ifdef TAA
- gl_Position.xy += djlitter * gl_Position.w;
- #endif
-    gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
-
+    // Iris routes selection lines through basic. Restore the camera-relative
+    // position of each endpoint before bending it like the terrain.
+    vec4 p = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
+    vec4 fp = spherical_mapping(p);
+    gl_Position = gbufferProjection * (gbufferModelView * fp);
+#ifdef TAA
+    gl_Position.xy += djlitter * gl_Position.w;
+    gfStorePreJitter3D(gfCartesianPosition(fp), gl_Position.w);
+#endif
 	lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
 	glcolor = gl_Color;
 }

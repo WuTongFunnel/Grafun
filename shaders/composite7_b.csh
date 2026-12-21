@@ -1,7 +1,12 @@
 #version 430
 #include "/lib/setting.glsl"
 
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE != 3
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+#include "/lib/white_balance.glsl"
+#else
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+#endif
 const ivec3 workGroups = ivec3(1, 1, 1);
 
 layout(r32ui) readonly uniform uimage2D cimage1;
@@ -10,6 +15,18 @@ uniform float nightVision;
 
 void main()
 {
+    vec3 white = vec3(0.0, 0.0, 1.0);
+#if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE != 3
+    ivec2 size = imageSize(gfWhiteSums);
+    vec3 sum = vec3(0.0);
+    for (int i = int(gl_LocalInvocationIndex); i < size.x * size.y; i += 256)
+        sum = gfCombineWhite(sum, imageLoad(gfWhiteSums, ivec2(i % size.x, i / size.x)).rgb);
+    sum = gfReduceWhite(sum);
+    if (gl_LocalInvocationIndex != 0u) return;
+    float Y = dot(sum, vec3(0.2126, 0.7152, 0.0722));
+    // Zero signals an unmeasurable frame to the temporal filter.
+    white = Y > 1e-6 && !isinf(Y) ? sum / Y : vec3(0.0);
+#endif
     const float sunk = 1000.0;
     float meterScale = sunk * (0.18 / 0.5);
 #if GRAFUN_CAMERA_METERING_RANGE == 1
@@ -62,5 +79,5 @@ void main()
     float result = retainedSamples > 0.0
         ? weightedLogSum / retainedSamples
         : 0.5 * (logMin + logMax);
-    imageStore(cimage2, ivec2(0, 0), vec4(result, 0.0, 0.0, 1.0));
+    imageStore(cimage2, ivec2(0, 0), vec4(result, white));
 }

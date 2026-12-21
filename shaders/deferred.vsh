@@ -1,5 +1,6 @@
 #version 450 compatibility
 #define GRAFUN_VERTEX_STAGE
+#define GF_EARTH_ADVANCE
 #include "/lib/09_vertex_common.glsl"
 #include "/lib/function.glsl"
 out vec2 texcoord;

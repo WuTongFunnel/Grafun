@@ -1,50 +1,43 @@
-// When the camera is below Minecraft sea level, the lower hemisphere is
-// inside the solid planet and must not be treated as visible sky.
-// direction is a camera-relative world-space ray direction.
-bool gfShouldBlockLowerHemisphereSky(vec3 direction)
+vec2 gfStarUV(vec3 direction)
 {
-    if (cameraPosition.y >= MC_sealevel)
-        return false;
+    vec3 dir = gfStarRotation * normalize(direction);
+    float longitude = dot(dir.xz, dir.xz) > 0.0 ? atan(dir.z, dir.x) : 0.0;
+    return vec2(longitude / (2.0 * PI) + 0.5, acos(clamp(-dir.y, -1.0, 1.0)) / PI);
+}
 
-    float directionLength2 = dot(direction, direction);
-    if (directionLength2 <= 1e-12)
-        return false;
-
-    vec3 localUp = -earth_core_position;
-    float upLength2 = dot(localUp, localUp);
-    if (upLength2 <= 1e-12)
-        localUp = vec3(0.0, 1.0, 0.0);
-    else
-        localUp *= inversesqrt(upLength2);
-
-    return dot(direction * inversesqrt(directionLength2), localUp) < 0.0;
+// Diffuse star map only. The caller supplies visibility and path transmission.
+vec3 gfStarRadiance(vec3 direction)
+{
+    return textureLod(starmaplight, gfStarUV(direction), 0.0).rgb
+         * (gfNightReferenceRadiance() * 7.72e-11);
 }
 
 // Vacuum background: no Rayleigh, Mie, LUT or atmospheric refraction.
-vec4 skybackground(vec3 pixel_world, vec2 texcoord, float depth, float r)
+vec4 gfSkyBackgroundDisc(vec3 pixel_world, vec2 texcoord, float depth, float r, bool showSun)
 {
-    if (gfShouldBlockLowerHemisphereSky(pixel_world))
-        return vec4(0.0, 0.0, 0.0, 1.0);
 
-    vec3 dir = gfStarRotation * normalize(pixel_world);
-    vec2 uv = vec2(atan(dir.z, dir.x) / (2.0 * PI) + 0.5,
-                   acos(clamp(-dir.y, -1.0, 1.0)) / PI);
+
+    if (r > 0.0) return vec4(gfStarRadiance(pixel_world), 1.0);
+    vec2 uv = gfStarUV(pixel_world);
     vec4 color = vec4(0.0, 0.0, 0.0, 1.0);
-          vec4 stark = vec4(sun_see_color.r) * (7.72e-11);
-    if(r>0)
-{
-  vec4 starcolor=stark*texture(starmaplight, uv);
-  color.rgb=starcolor.rgb;
-  return  color;
-}
+          vec4 stark = vec4(gfNightReferenceRadiance()) * (7.72e-11);
     if (depth ==1.0)
     {
         color.rgb =stark.rgb * texture(starmap, uv).rgb;
-        vec4 sunDisc = texture(colortex11, texcoord);
-if(dot(sun_world,pixel_world)>cos(radians(0.25)))  color.rgb = sun_see_color;
+        if (showSun) color.rgb = sun_see_color * (float(SUN_DISC_BRIGHTNESS) / 100.0);
         color.rgb = moon(normalize(pixel_world), color.rgb);
     }
     return color;
+}
+
+bool gfInsideSunDisc(vec3 dir)
+{
+    return dot(sun_world, dir) > cos(radians(0.25));
+}
+
+vec4 skybackground(vec3 pixel_world, vec2 texcoord, float depth, float r)
+{
+    return gfSkyBackgroundDisc(pixel_world, texcoord, depth, r, gfInsideSunDisc(pixel_world));
 }
 
 vec4 sky(vec2 texcoord, float depth, float r)

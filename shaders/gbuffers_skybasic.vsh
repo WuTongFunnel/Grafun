@@ -14,11 +14,15 @@ void main() {
 vec4 fp=spherical_mapping(p);
  vec4 viewPos = gbufferModelView * fp;
  gl_Position = gbufferProjection * viewPos;
+#ifdef TAA
  vec3 gfWorldPosition = gfCartesianPosition(fp);
+#endif
  #ifdef TAA
  gl_Position.xy += djlitter * gl_Position.w;
  #endif
+#ifdef TAA
     gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
+#endif
 
 	glcolor = gl_Color;
 }

@@ -6,6 +6,12 @@
 out vec4 glcolor;
 flat out float isWater;
 out vec2 gfDhCameraXZ;
+#if GF_SHADOW_BIAS_TYPE != 0
+noperspective out vec3 gfDhCasterClip;
+#endif
+#if GF_SHADOW_BIAS_TYPE == 2
+noperspective out vec3 gfDhCasterNormal;
+#endif
 
 void main()
 {
@@ -34,5 +40,13 @@ void main()
     gl_Position = shadowProjection * shadowModelView * curvedPosition;
 
     // Keep the same shadow-map distortion as native Grafun casters.
+#if GF_SHADOW_BIAS_TYPE != 0
+    gfDhCasterClip = gl_Position.xyz;
+#endif
+#if GF_SHADOW_BIAS_TYPE == 2
+    // Used only to undo raster interpolation at the warped texel center.
+    vec3 flatNormal = mat3(shadowModelViewInverse) * (gl_NormalMatrix * gl_Normal);
+    gfDhCasterNormal = mat3(shadowModelView) * gfBendNormal(p.xyz, flatNormal);
+#endif
     gl_Position.xyz = distortShadowClipPos(gl_Position.xyz);
 }

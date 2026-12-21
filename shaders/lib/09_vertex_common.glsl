@@ -7,19 +7,30 @@
 #include "/lib/00_globals.glsl"
 
 uniform vec3 sunPosition;
+uniform int worldTime;
 uniform float sunAngle;
 uniform vec3 sun_origin_base_color;
 
 // Configuration constants: these never require a varying or a texture cache.
 // Planet curvature is kept for the moon and the independent volumetric clouds.
-#define earth_factor 1.0
+const float earth_factor = float(EARTH_RADIUS_SCALE);
+#ifdef GF_VOXEL_RT
+const float ambientOcclusionLevel = 0.0;
+#else
 const float ambientOcclusionLevel = 1.0;
-const float earth_r = EARTH_RADIUS_KM * 1000.0;
+#endif
+const float earth_r = 6371000.0;
 const float atom_height = 100000.0;
 const float MC_r = earth_r / earth_factor;
 const float MC_atom_height = atom_height / earth_factor;
 const float MC_ar = MC_r + MC_atom_height;
-const float MC_sealevel =8;
+const float MC_sealevel = float(SEA_LEVEL_Y);
+// The atmosphere sees the observer on the surface even in low terrain.
+vec3 gfAtmosphereCameraPosition()
+{
+    return vec3(cameraPosition.x, max(cameraPosition.y, MC_sealevel), cameraPosition.z);
+}
+#include "/lib/14_earth_rotation.glsl"
 const float sunk = 1000.0;
 #if BLOCKLIGHT_STRENGTH == 100
 const vec3 blocklightColor = sunk * (3.0 / 2600.0) * vec3(BLOCKLIGHT_COLOR_R, BLOCKLIGHT_COLOR_G, BLOCKLIGHT_COLOR_B);
@@ -27,7 +38,9 @@ const vec3 blocklightColor = sunk * (3.0 / 2600.0) * vec3(BLOCKLIGHT_COLOR_R, BL
 const vec3 blocklightColor = sunk * (3.0 / 2600.0) * vec3(BLOCKLIGHT_COLOR_R, BLOCKLIGHT_COLOR_G, BLOCKLIGHT_COLOR_B) * (float(BLOCKLIGHT_STRENGTH) / 100.0);
 #endif
 
-#ifdef GRAFUN_VERTEX_STAGE
+#ifdef GF_SKY_COMPUTE
+    #define GRAFUN_COMMON_IO
+#elif defined(GRAFUN_VERTEX_STAGE)
     #define GRAFUN_COMMON_IO flat out
 #else
     #define GRAFUN_COMMON_IO flat in
@@ -37,6 +50,13 @@ GRAFUN_COMMON_IO vec3 sun_view;
 GRAFUN_COMMON_IO vec3 sun_world;
 GRAFUN_COMMON_IO vec3 light_color;
 GRAFUN_COMMON_IO vec3 sun_see_color;
+// Stellar and airglow calibration at the original 100% solar setting.
+float gfNightReferenceRadiance()
+{
+    float radius = radians(0.25 * float(SUN_SIZE) / 100.0);
+    return sunk * sun_origin_base_color.r * (float(SUN_COLOR_R) / 100.0)
+         / (2.0 * PI * (1.0 - cos(radius)));
+}
 GRAFUN_COMMON_IO vec3 moon_color;
 GRAFUN_COMMON_IO float moon_phase;
 GRAFUN_COMMON_IO float moonk;
@@ -44,6 +64,7 @@ GRAFUN_COMMON_IO float sun_theta_c;
 GRAFUN_COMMON_IO float sun_theta_s;
 GRAFUN_COMMON_IO vec3 earth_core_position;
 GRAFUN_COMMON_IO float gfCameraRadius;
+GRAFUN_COMMON_IO float gfGeometryRadius;
 GRAFUN_COMMON_IO vec3 gfEarthCenterWorld;
 GRAFUN_COMMON_IO vec3 gfHandLight;
 GRAFUN_COMMON_IO vec2 gfPixelSize;
@@ -55,11 +76,12 @@ GRAFUN_COMMON_IO vec3 gfMoonSunWorld;
 GRAFUN_COMMON_IO vec3 gfMoonBasisX;
 GRAFUN_COMMON_IO vec3 gfMoonBasisY;
 GRAFUN_COMMON_IO vec3 gfMoonBasisZ;
-GRAFUN_COMMON_IO mat3 gfStarRotation;
-
-#if defined(GRAFUN_COMPOSITE8) || defined(GRAFUN_COMPOSITE9)
-    GRAFUN_COMMON_IO vec3 sune;
+GRAFUN_COMMON_IO vec4 gfEarthPose;
+#ifdef GF_EARTH_ADVANCE
+flat out vec4 gfEarthPoseLow;
+flat out vec4 gfEarthCameraXZ;
 #endif
+GRAFUN_COMMON_IO mat3 gfStarRotation;
 
 #if defined(GRAFUN_COMPOSITE8) && defined(Sun_Bloom)
     GRAFUN_COMMON_IO vec3 center_world;
@@ -83,7 +105,7 @@ GRAFUN_COMMON_IO mat3 gfStarRotation;
 
 #undef GRAFUN_COMMON_IO
 
-#ifdef GRAFUN_VERTEX_STAGE
+#if defined(GRAFUN_VERTEX_STAGE) || defined(GF_SKY_COMPUTE)
 
 // Existing helpers are defined by function.glsl after this include.
 // Keep the original rotation implementation, including its coefficients.
@@ -91,7 +113,7 @@ vec3 rotateVectorAroundAxis(vec3 v, vec3 axis, float angle);
 
 
 #if defined(GRAFUN_COMPOSITE8) && defined(Sun_Bloom)
-    vec3 getSoftShadow(vec4 shadowClipPos, float bias);
+    vec3 gfHeadShadow();
     vec3 screenxyz_to_worldxyz(vec4 p);
     float sunCanReachPoint(vec3 P, vec3 sunDir);
 #endif
@@ -110,7 +132,9 @@ vec3 calculateVertexStarColumn(vec3 column, vec3 sunAxis, float angle)
 void calculateVertexCommon()
 {
     // Sun, moon and camera values: none depend on gl_Vertex or texcoord.
-    moon_phase =2.0 * PI * mod(float(worldDay), 27.32166);
+    // Synodic cycle, full moon at midnight on day zero.
+    moon_phase = 2.0 * PI * fract((mod(float(worldDay), 29.53059)
+        + float(worldTime) / 24000.0 - 0.75) / 29.53059);
     sun_view = normalize(sunPosition);
     sun_world = mat3(gbufferModelViewInverse) * sun_view;
     light_color = sunk * sun_origin_base_color;
@@ -125,15 +149,21 @@ void calculateVertexCommon()
 #else
     sun_see_color = light_color / (2.0 * PI * (1.0 - cos(radians(0.25 * float(SUN_SIZE) / 100.0))));
 #endif
-    moonk = 0*(1.0 / 600.0) * (1.0 + cos(moon_phase));
-    moon_color = 0.5 * sunk * moonk * sun_origin_base_color;
+    // Full-moon visible irradiance relative to the reference sun at TOA.
+    // Approximate phase darkening with a normalized Lambert sphere.
+    float alpha = acos(clamp(cos(moon_phase), -1.0, 1.0));
+    moonk = 2.45e-6 * max(0.0, (sin(alpha) + (PI-alpha)*cos(alpha)) / PI);
+    moon_color = sunk * moonk * sun_origin_base_color;
 #if MOONLIGHT_BRIGHTNESS != 100
     moon_color *= float(MOONLIGHT_BRIGHTNESS) / 100.0;
 #endif
     sun_theta_c = dot(sun_world, vec3(0.0, 1.0, 0.0));
     sun_theta_s = sqrt(1.0 - pow(sun_theta_c, 2.0));
-    earth_core_position = vec3(0.0, MC_sealevel - cameraPosition.y - MC_r, 0.0);
-    gfCameraRadius = cameraPosition.y - MC_sealevel + MC_r;
+    // Clamp the atmosphere only. Terrain, water depth and reprojection use the real camera.
+    float skyAltitude = gfAtmosphereCameraPosition().y - MC_sealevel;
+    gfCameraRadius = MC_r + skyAltitude;
+    earth_core_position = vec3(0.0, -gfCameraRadius, 0.0);
+    gfGeometryRadius = cameraPosition.y - MC_sealevel + MC_r;
     gfEarthCenterWorld = vec3(cameraPosition.x, MC_sealevel - MC_r, cameraPosition.z);
     gfHandLight = 0.2*heldBlockLightValue * blocklightColor;
     gfPixelSize = vec2(1.0 / viewWidth, 1.0 / viewHeight);
@@ -149,13 +179,20 @@ void calculateVertexCommon()
     moon_r *= float(MOON_SIZE) / 100.0;
 #endif
     gfMoonCore = (-sun_world * moon_distance)
-        - vec3(0.0, cameraPosition.y - MC_sealevel, 0.0);
+        - vec3(0.0, skyAltitude, 0.0);
     gfMoonIntersectionC = dot(gfMoonCore, gfMoonCore) - moon_r * moon_r;
     gfMoonInside = length(gfMoonCore) < moon_r ? 1.0 : 0.0;
-    gfMoonSunWorld = rotateVectorAroundAxis(sun_world, sunAxis,moon_phase);
+    gfMoonSunWorld = rotateVectorAroundAxis(sun_world, normalize(sunAxis - dot(sunAxis, sun_world) * sun_world), moon_phase);
     gfMoonBasisZ = normalize(sun_world);
     gfMoonBasisY = normalize(sunAxis - dot(sunAxis, gfMoonBasisZ) * gfMoonBasisZ);
     gfMoonBasisX = cross(gfMoonBasisY, gfMoonBasisZ);
+
+#ifdef GF_EARTH_ADVANCE
+    gfEarthPose = gfAdvanceEarthPose(gfEarthPoseLow, gfEarthCameraXZ);
+#else
+    // After deferred1 the current frame's pose is already in the LUT.
+    gfEarthPose = gfReadEarthState(0);
+#endif
 
     // Build columns using the original three transforms, not a replacement
     // rotation formula. The fragment stage only applies the resulting matrix.
@@ -165,9 +202,15 @@ void calculateVertexCommon()
         calculateVertexStarColumn(vec3(0.0, 1.0, 0.0), sunAxis, angle),
         calculateVertexStarColumn(vec3(0.0, 0.0, 1.0), sunAxis, angle)
     );
-
-    #if defined(GRAFUN_COMPOSITE8) || defined(GRAFUN_COMPOSITE9)
-    #endif
+#ifdef GF_STAR_SCATTERING
+    // Remove the globe atlas's initial 180-degree yaw. Transport the
+    // celestial frame along the same path as the planet beneath the camera.
+    vec4 pose = gfEarthPose;
+    mat3 localToGlobe = mat3(gfEarthRotateVector(pose, vec3(1,0,0)),
+                             gfEarthRotateVector(pose, vec3(0,1,0)),
+                             gfEarthRotateVector(pose, vec3(0,0,1)));
+    gfStarRotation *= mat3(-1,0,0, 0,1,0, 0,0,-1) * localToGlobe;
+#endif
 
     #if defined(GRAFUN_COMPOSITE8) && defined(Sun_Bloom)
         // Fixed-coordinate texture reads use the same pass's current textures.
@@ -179,14 +222,7 @@ void calculateVertexCommon()
             ? sunCanReachPoint(vec3(0.0), sun_world) : 1.0;
         float center_depth = textureLod(depthtex0, vec2(0.5), 0.0).r;
         center_world = screenxyz_to_worldxyz(vec4(vec2(0.5), center_depth, 1.0));
-        gfCameraShadow = vec3(1.0);
-        vec3 shadowViewPos = (shadowModelView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-        vec4 shadowClipPos = shadowProjection * vec4(shadowViewPos, 1.0);
-        vec3 shadowNDCPos = shadowClipPos.xyz / shadowClipPos.w;
-        bool inShadowFrustum = all(lessThan(abs(shadowNDCPos), vec3(1.0)));
-        if (inShadowFrustum) {
-            gfCameraShadow = getSoftShadow(shadowClipPos, 0.01);
-        }
+        gfCameraShadow = gfHeadShadow();
         vec4 sun_pixel = gbufferProjection * vec4(sun_view, 1.0);
         sun_pixel /= sun_pixel.w;
         gfSunUv = sun_pixel.xy * 0.5 + 0.5;

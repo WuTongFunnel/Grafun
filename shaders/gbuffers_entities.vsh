@@ -10,19 +10,22 @@ out vec4 glcolor;
 out vec3 normal;
 void main() {
     calculateVertexCommon();
- 	vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
-	vec4 p = ftransform();
- gl_Position = p;
- vec3 gfWorldPosition = gfBuildWorldPosition(viewPos);
- #ifdef TAA
- gl_Position.xy += djlitter * gl_Position.w;
+ 	vec4 p = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
+    vec4 fp = spherical_mapping(p);
+    gl_Position = gbufferProjection * (gbufferModelView * fp);
+#ifdef TAA
+    vec3 gfWorldPosition = gfCartesianPosition(fp);
+     gl_Position.xy += djlitter * gl_Position.w;
  #endif
+#ifdef TAA
     gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
+#endif
 
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
 	lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
 	lmcoord = lmcoord / (30.0 / 32.0) - (1.0 / 32.0);
 	glcolor = gl_Color;
 	normal = gl_NormalMatrix * gl_Normal; // this gives us the normal in view space
-normal = mat3(gbufferModelViewInverse) * normal; // this converts the normal to world/player space
+normal = mat3(gbufferModelViewInverse) * normal;
+    normal = gfBendNormal(p.xyz, normal);
 }

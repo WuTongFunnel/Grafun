@@ -9,14 +9,14 @@
 // - Rayleigh and Mie use separate 1-T contributions.
 // - The legacy local fog is height-only (no horizontal FBM).
 // - Local fog optical depth uses 3-point Gauss-Legendre quadrature.
-// - Sun shadow visibility is sampled exponentially and arithmetically averaged.
+// - Weight direct visibility by each medium's density and interval length.
 // - Local-fog higher-order scattering uses the cached generic environment light
 //   from colortex14(3,0), divided by 4PI and scaled by the legacy light factor.
 // - Ozone is intentionally excluded from this ground-fog model.
 // ============================================================
 
 const float GF_LOCAL_FOG_HEIGHT = 80.0;
-const float GF_LOCAL_FOG_REFERENCE_SIGMA = 0.0005;
+const float GF_LOCAL_FOG_REFERENCE_SIGMA = 0.005;
 const float GF_LOCAL_FOG_HEIGHT_FALLOFF = 0.05;
 const int GF_GROUND_FOG_SHADOW_STEPS = 40;
 
@@ -42,8 +42,8 @@ float gfGroundFogLocalDensity(vec3 p, vec3 sunDir)
 {
     float altitude = length(p - earth_core_position) - MC_r;
 
-    // The local fog exists only in the first 80 world units above the crust.
-    if (altitude < -0.1 || altitude > GF_LOCAL_FOG_HEIGHT)
+    // Visible terrain below the reference sphere inherits sea-level density.
+    if (altitude > GF_LOCAL_FOG_HEIGHT)
         return 0.0;
 
     float h = max(altitude, 0.0);
@@ -64,9 +64,15 @@ float gfGroundFogLocalOpticalDepth(
     vec3 rayDir,
     float pathStartT,
     float pathEndT,
-    vec3 sunDir
+    vec3 sunDir,
+    out vec2 shell
 )
 {
+    shell = vec2(0.0);
+#ifndef GF_LOCAL_FOG
+    return 0.0;
+#else
+    if (GF_LOCAL_FOG_DENSITY == 0.0) return 0.0;
     vec2 shellHit = gfGroundFogSphereRoots(
         rayOrigin,
         rayDir,
@@ -81,6 +87,7 @@ float gfGroundFogLocalOpticalDepth(
     if (localEndT <= localStartT)
         return 0.0;
 
+    shell = (vec2(localStartT, localEndT) - pathStartT) / (pathEndT - pathStartT);
     float localLength = localEndT - localStartT;
 
     // 3-point Gauss-Legendre on [0, 1].
@@ -94,57 +101,121 @@ float gfGroundFogLocalOpticalDepth(
     float d1 = gfGroundFogLocalDensity(p1, sunDir);
     float d2 = gfGroundFogLocalDensity(p2, sunDir);
 
-    return localLength * (
+    return GF_LOCAL_FOG_DENSITY * localLength * (
           (5.0 / 18.0) * d0
         + (8.0 / 18.0) * d1
         + (5.0 / 18.0) * d2
     );
+#endif
 }
 
-// One shadow-map visibility lookup. Outside the shadow frustum is treated as
-// lit, matching the existing Grafun shadow convention.
-vec3 gfGroundFogShadowAt(vec3 worldPosition)
+// Split at the local shell boundaries so even a thin crossing gets a sample.
+// Interpolate before the nonlinear shadow warp, exactly as for the casters.
+void gfGroundFogDensityShadows(vec3 startPos, vec3 endPos, float distanceBlocks,
+                              vec2 shell, vec3 sunDir, out vec3 rayleighShadow,
+                              out vec3 mieShadow, out vec3 localShadow)
 {
-    vec3 shadowViewPosition =
-        (shadowModelView * vec4(worldPosition, 1.0)).xyz;
-    vec4 shadowClipPosition =
-        shadowProjection * vec4(shadowViewPosition, 1.0);
-
-    if (shadowClipPosition.w <= 1e-7)
-        return vec3(1.0);
-
-    shadowClipPosition.z -= 0.000001;
-    shadowClipPosition.xyz = distortShadowClipPos(shadowClipPosition.xyz);
-
-    vec3 shadowNDC = shadowClipPosition.xyz / shadowClipPosition.w;
-    if (any(greaterThan(abs(shadowNDC), vec3(1.0))))
-        return vec3(1.0);
-
-    return getShadow(shadowNDC * 0.5 + 0.5);
-}
-
-// Exponential shadow stepping followed by a plain arithmetic mean.
-// No density weighting, Gauss weights, or temporal jitter are used here.
-vec3 gfGroundFogAverageShadow(vec3 startPos, vec3 endPos)
-{
-    vec3 visibilitySum = vec3(0.0);
-
-    for (int i = 0; i < GF_GROUND_FOG_SHADOW_STEPS; ++i)
-    {
-        float u = (float(i) + 0.5) / float(GF_GROUND_FOG_SHADOW_STEPS);
-        float t = (pow(11.0, u) - 1.0) * 0.1;
-        vec3 samplePosition = mix(startPos, endPos, t);
-        visibilitySum += gfGroundFogShadowAt(samplePosition);
+#ifndef GF_AIR_FOG_RAYMARCH
+    // Full visibility along the air segment. Keep optical depth and planetary occlusion.
+    rayleighShadow = vec3(1.0);
+    mieShadow = vec3(1.0);
+    localShadow = vec3(1.0);
+#else
+    vec4 first = shadowProjection * (shadowModelView * vec4(startPos, 1.0));
+    vec4 last = shadowProjection * (shadowModelView * vec4(endPos, 1.0));
+    float budget = clamp(ceil(distanceBlocks * 0.5), 4.0, float(GF_GROUND_FOG_SHADOW_STEPS));
+    vec3 sum = vec3(0.0);
+    vec2 airWeight = vec2(0.0);
+    vec3 rayleighSum = vec3(0.0), mieSum = vec3(0.0);
+    vec3 localSum = vec3(0.0);
+    float weight = 0.0;
+    // Round cumulative boundaries, reserving one sample per nonempty interval.
+    // Differences telescope to exactly the per-ray budget, even for thin fog.
+    shell = clamp(shell, 0.0, 1.0);
+    int total = int(budget);
+    int middle = shell.y > shell.x ? 1 : 0;
+    int endLimit = total - (shell.y < 1.0 ? 1 : 0);
+    int firstEnd = clamp(int(round(shell.x * budget)), shell.x > 0.0 ? 1 : 0, endLimit - middle);
+    int fogEnd = middle == 0 ? firstEnd : clamp(int(round(shell.y * budget)), firstEnd + 1, endLimit);
+    ivec4 cuts = ivec4(0, firstEnd, fogEnd, total);
+    vec4 edges = vec4(0.0, shell, 1.0);
+    for (int part = 0; part < 3; ++part) {
+        float span = edges[part+1] - edges[part];
+        if (span <= 0.0) continue;
+        int count = cuts[part+1] - cuts[part];
+        float dt = span / float(count);
+        for (int i = 0; i < count; ++i) {
+            float t = edges[part] + (float(i) + 0.5) * dt;
+            vec4 clip = mix(first, last, t);
+            vec3 vis = gfFogShadow(clip);
+            sum += vis * dt;
+            // Match grafunSegmentTau. The common path length cancels during normalization.
+            vec3 pos = mix(startPos, endPos, t);
+            float altitude = max(length(pos - earth_core_position) - MC_r, 0.0);
+            if (altitude <= MC_atom_height) {
+                vec2 w = dt * exp(-altitude * earth_factor / vec2(8000.0, 1200.0));
+                rayleighSum += vis * w.x;
+                mieSum += vis * w.y;
+                airWeight += w;
+            }
+            if (part == 1) {
+                float density = gfGroundFogLocalDensity(pos, sunDir) * dt;
+                localSum += vis * density;
+                weight += density;
+            }
+        }
     }
-
-    return visibilitySum / float(GF_GROUND_FOG_SHADOW_STEPS);
+    localShadow = weight > 0.0 ? localSum / weight : sum;
+    rayleighShadow = airWeight.x > 0.0 ? rayleighSum / airWeight.x : sum;
+    mieShadow = airWeight.y > 0.0 ? mieSum / airWeight.y : sum;
+#endif
 }
 
-// Cached full-environment light from composite.fsh.
-// Pixel (3,0) stores the once-per-frame generic environment-light cache.
 vec3 gfGroundFogGenericEnvironmentLight()
 {
     return texelFetch(colortex14, ivec2(3, 0), 0).rgb;
+}
+
+// Sky radiance already includes atmospheric scattering and transmission.
+// Only integrate the local shell on the air side of the current interface.
+vec3 gfSkyLocalFog(vec3 skyColor, vec3 origin, vec3 dir)
+{
+#if GF_GROUND_FOG_ENABLED == 0
+    return skyColor;
+#else
+    if (GF_LOCAL_FOG_DENSITY == 0.0) return skyColor;
+    vec2 outer = gfGroundFogSphereRoots(origin, dir, MC_r + GF_LOCAL_FOG_HEIGHT);
+    float start = max(outer.x, 0.0);
+    float end = outer.y;
+    if (end <= start) return skyColor;
+    vec2 crust = gfGroundFogSphereRoots(origin, dir, MC_r);
+    // A tangent at sea level touches the crust without entering it.
+    if (crust.y > crust.x) {
+        if (crust.x >= start) end = min(end, crust.x);
+        else if (crust.y > start) start = crust.y;
+    }
+    if (end <= start) return skyColor;
+
+    vec3 sunDir = normalize(sun_world);
+    vec2 shell;
+    float tau = gfGroundFogLocalOpticalDepth(origin, dir, start, end, sunDir, shell);
+    if (tau <= 0.0) return skyColor;
+
+    vec3 mid = origin + dir * (0.5 * (start + end));
+    vec4 sunTau = getOpticalDepth(mid, sunDir);
+    vec3 sunlight = light_color * exp(-sunTau.rgb - sunTau.a) * sunCanReachPoint(mid, sunDir);
+    vec3 localShadow = vec3(0.0);
+    if (any(greaterThan(sunlight, vec3(0.0)))) {
+        // Only the local output is consumed, so the compiler can drop air weights.
+        vec3 unusedR, unusedM;
+        gfGroundFogDensityShadows(origin + dir * start, origin + dir * end,
+            end - start, vec2(0.0, 1.0), sunDir, unusedR, unusedM, localShadow);
+    }
+    float transmission = exp(-tau);
+    float phase = miePhase(clamp(dot(dir, sunDir), -1.0, 1.0));
+    return skyColor * transmission + sunlight * localShadow * ((1.0 - transmission) * phase)
+         + gfGroundFogGenericEnvironmentLight() * tau;
+#endif
 }
 
 // Composite ground fog over an opaque/translucent scene segment.
@@ -156,11 +227,6 @@ vec3 groundFog(
     float light
 )
 {
-#if GF_GROUND_FOG_ENABLED == 0
-    // The original pack bypassed ground fog with an unconditional return.
-    // Keep that appearance, but avoid evaluating its unused sky cache.
-    return sceneColor;
-#else
     vec3 rayVector = surfacePosition - rayOrigin;
     float rayLength = length(rayVector);
     if (rayLength <= 1e-4)
@@ -169,23 +235,14 @@ vec3 groundFog(
     vec3 rayDir = rayVector / rayLength;
     float epsilon = max(1e-3, abs(MC_r) * 1e-8);
 
-    // Do not integrate through the solid Earth when the origin is underground.
-    float originRadius = length(rayOrigin - earth_core_position);
-    if (originRadius < MC_r - epsilon)
-        return sceneColor;
-
-    // The integration interval must lie inside the atmosphere shell.
+    // Minecraft depth bounds visible air. The virtual crust only occludes sky
+    // rays: a camera clamped to sea level would otherwise lose all downward fog.
     vec2 atmosphereHit = intersectEarth(rayDir, rayOrigin);
     if (atmosphereHit.y <= 0.0)
         return sceneColor;
 
     float pathStartT = max(atmosphereHit.x, 0.0);
     float pathEndT = min(rayLength, atmosphereHit.y);
-
-    // Stop at the first crust intersection if it occurs before the depth hit.
-    vec2 crustHit = intersectGround(rayOrigin, rayDir);
-    if (crustHit.x >= pathStartT && crustHit.x < pathEndT)
-        pathEndT = crustHit.x;
 
     if (pathEndT - pathStartT <= 2.0 * epsilon)
         return sceneColor;
@@ -197,44 +254,36 @@ vec3 groundFog(
     float pathLength = safeEndT - safeStartT;
     vec3 midpoint = rayOrigin + rayDir * (0.5 * (safeStartT + safeEndT));
 
-    // Finite-segment Rayleigh/Mie optical depth from the existing LUT.
-    // getOpticalDepth() contains Rayleigh RGB and Mie alpha only; ozone is
-    // deliberately not queried in this independent ground-fog function.
-    vec4 tauAtStart = getOpticalDepth(pathStart, rayDir);
-    vec4 tauAtEnd = getOpticalDepth(pathEnd, rayDir);
-    vec4 segmentTau = tauAtStart - tauAtEnd;
-
-    // LUT subtraction can become negative because of interpolation/
-    // precision error. Recompute the whole ground-fog segment with the
-    // existing two-point quadrature instead of clamping negative tau to zero.
-    if (any(lessThan(segmentTau, vec4(0.0))))
-    {
-        segmentTau = grafunSegmentTau(midpoint, rayDir, pathLength);
-    }
-
+    // Both species use the same density floor. The sky LUT can jump to the
+    // opposite side of the planet for an endpoint below the reference sphere.
+    vec4 segmentTau = grafunSegmentTau(midpoint, rayDir, pathLength, true);
 
     vec3 transmittanceRayleigh = exp(-segmentTau.rgb);
     float transmittanceMie = exp(-segmentTau.a);
 
     vec3 sunDir = normalize(sun_world);
+    vec2 shell;
     float localFogTau = gfGroundFogLocalOpticalDepth(
         rayOrigin,
         rayDir,
         safeStartT,
         safeEndT,
-        sunDir
+        sunDir, shell
     );
     float transmittanceLocal = exp(-localFogTau);
 
     // One solar source sample at the midpoint of the effective path.
-    vec4 sunTau = getOpticalDepth(midpoint, sunDir);
+    vec3 sunSample = gfAirSamplePosition(midpoint);
+    vec4 sunTau = getOpticalDepth(sunSample, sunDir);
     vec3 sunTransmittance = exp(-(sunTau.rgb + vec3(sunTau.a)));
-    float sunGeometricVisibility = sunCanReachPoint(midpoint, sunDir);
+    float sunGeometricVisibility = sunCanReachPoint(sunSample, sunDir);
     vec3 midpointSunLight = light_color * sunTransmittance * sunGeometricVisibility;
 
-    // Shadow visibility is evaluated separately from optical depth.
-    vec3 averageShadow = gfGroundFogAverageShadow(pathStart, pathEnd);
-    vec3 incidentLight = midpointSunLight * averageShadow;
+    vec3 rayleighShadow = vec3(0.0), mieShadow = vec3(0.0), localShadow = vec3(0.0);
+    if (any(greaterThan(midpointSunLight, vec3(0.0)))) {
+        gfGroundFogDensityShadows(pathStart, pathEnd, pathLength, shell, sunDir,
+                                  rayleighShadow, mieShadow, localShadow);
+    }
 
     float cosTheta = clamp(dot(rayDir, sunDir), -1.0, 1.0);
     float phaseRayleigh = rayleighPhase(cosTheta);
@@ -247,16 +296,15 @@ vec3 groundFog(
     vec3 scatterMie = vec3(1.0 - transmittanceMie) * phaseMie;
     vec3 scatterLocal = vec3(1.0 - transmittanceLocal) * phaseMie;
 
-    // Local-fog higher-order / ambient term:
-    // use the cached generic environment light as the illumination source.
-    // Per the requested model, divide that cached sky/environment light by 4PI
-    // and scale by the local optical depth and the legacy light factor.
-    vec3 genericEnvironmentLight = gfGroundFogGenericEnvironmentLight();
-    vec3 localFogHighOrder =
-        genericEnvironmentLight * (localFogTau / (4.0 * PI)) * light;
+    // The spherical mean already includes isotropic phase normalization.
+    vec3 localFogHighOrder = vec3(0.0);
+#ifdef GF_LOCAL_FOG
+    localFogHighOrder = gfGroundFogGenericEnvironmentLight() * localFogTau * light;
+#endif
 
-    vec3 inScatteredLight = incidentLight *
-        (scatterRayleigh + scatterMie + scatterLocal)
+    vec3 inScatteredLight = midpointSunLight *
+        (rayleighShadow * scatterRayleigh + mieShadow * scatterMie
+         + localShadow * scatterLocal)
         + localFogHighOrder;
 
     // Background transmission combines all three independent extinction terms.
@@ -264,7 +312,6 @@ vec3 groundFog(
         transmittanceRayleigh * transmittanceMie * transmittanceLocal;
 
     return sceneColor * totalTransmittance + inScatteredLight;
-#endif
 }
 
 #endif // !GRAFUN_VERTEX_STAGE

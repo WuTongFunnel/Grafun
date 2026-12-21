@@ -1,7 +1,6 @@
 
 #version 450 compatibility
 #include "/lib/19_prejitter3d.glsl"
-const bool colortex6Clear = true;
 const bool colortex1Clear = false;
 uniform sampler2D lightmap;
 uniform sampler2D gtexture;
@@ -21,14 +20,20 @@ in vec4 glcolor;
 
 in vec3 normal;
 
+#ifdef TAA
 /* RENDERTARGETS: 0,1,2,3,6 */
+#else
+/* RENDERTARGETS: 0,1,2,3 */
+#endif
 layout(location = 0) out vec4 color;
 layout(location = 1) out vec4 lightmapData;
 layout(location = 2) out vec4 encodedNormal;
 layout(location = 3) out vec4 watercolor;
+#ifdef TAA
 layout(location = 4) out vec4 prevJitter3D;
+#endif
 
-#define TERRAIN_AF 8 // [1 2 4 8 16]
+#define TERRAIN_AF 1 // [1 2 4 8 16]
 
 vec4 sampleTerrainAF(vec2 uv) {
 #if TERRAIN_AF == 1
@@ -79,12 +84,16 @@ vec4 sampleTerrainAF(vec2 uv) {
 }
 
 void main() {
+#ifdef TAA
     vec3 preJitterPosition = gfSamplePreJitter3D();
+#endif
     color = sampleTerrainAF(texcoord) * glcolor;
     if (color.a < alphaTestRef) discard;
 
     watercolor = vec4(1, 1, 1, 0);
     lightmapData = vec4(lmcoord, 0.0, 1.0);
     encodedNormal = vec4(normal * 0.5 + 0.5, 1.0);
+#ifdef TAA
     prevJitter3D = vec4(preJitterPosition, 1.0);
+#endif
 }

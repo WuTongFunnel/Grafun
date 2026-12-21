@@ -15,25 +15,7 @@ void main()
     ivec2 xy = ivec2(gl_FragCoord.xy);
     skylightScratch = texelFetch(colortex14, xy, 0);
 
-    // Previously 96 ray integrals were executed serially in six pixels in
-    // composite.fsh. Now they are executed by 96 independent fragments.
-#ifndef Realtime_Skylight
-    if (xy.y == GF_SKYLIGHT_SAMPLE_Y &&
-        xy.x >= GF_SKYLIGHT_SAMPLE_X &&
-        xy.x < GF_SKYLIGHT_SAMPLE_X + GF_SKYLIGHT_FACE_COUNT * GF_SKYLIGHT_SAMPLES_PER_FACE)
-    {
-        int index = xy.x - GF_SKYLIGHT_SAMPLE_X;
-        int face = index / GF_SKYLIGHT_SAMPLES_PER_FACE;
-        uint sampleIndex = uint(index % GF_SKYLIGHT_SAMPLES_PER_FACE);
-        vec3 normal = gfSkylightNormal(face);
-        vec3 dir = HammersleyCosHemisphereDir(sampleIndex,
-            uint(GF_SKYLIGHT_SAMPLES_PER_FACE), normal);
-        skylightScratch = vec4(gfEvaluateEnvironmentRadiance(dir), 1.0);
-        return;
-    }
-#endif
-
-#if GF_GROUND_FOG_ENABLED != 0
+#if GF_GROUND_FOG_ENABLED != 0 || defined(GF_VOXEL_RT)
     // The optional full-sphere cache also runs in parallel when enabled.
     if (xy.y == GF_GENERIC_SAMPLE_Y &&
         xy.x >= GF_GENERIC_SAMPLE_X &&

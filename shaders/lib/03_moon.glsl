@@ -83,7 +83,7 @@ vec3 moon(vec3 pixel_world, vec3 color)
     vec3 N_local = normalize(cross(dPdu, dPdv));
 
     // ========== 局部 → 世界 ==========
-    vec3 moon_normal = normalize(N_local.x * x_axis + N_local.y * y_axis + N_local.z * z_axis);
+    vec3 moon_normal = normalize(N_local.x * x_axis + (-N_local.y) * y_axis + N_local.z * z_axis);
 
     // ========== 光照 ==========
     vec3 moon_albedo = texture(Moonpicture, uv).rgb * MOON_ALBEDO_SCALE + MOON_ALBEDO_OFFSET;
@@ -97,7 +97,7 @@ vec3 moon(vec3 pixel_world, vec3 color)
 
     float B0 = 0.8;
     float hh = 0.015;
-    float B = B0 / (1.0 + tan(g * 0.5) / hh);
+    float B = B0 / (1.0 + sin(g * 0.5) / (hh * max(cos(g * 0.5), 1e-6)));
 
     float ghg = -0.35;
     float cosg = cos(g);
@@ -106,8 +106,8 @@ vec3 moon(vec3 pixel_world, vec3 color)
     float denom = max(NdotL + NdotV, 1e-6);
     vec3 hapke = moon_albedo / (4.0 * PI) * (NdotL / denom) * (P_hg + B);
 
-#if MOON_BRIGHTNESS != 100
-    hapke *= float(MOON_BRIGHTNESS) / 100.0;
-#endif
-    return hapke;
+    // Hapke already accounts for lunar phase. Apply only the user gains.
+    hapke *= (float(MOONLIGHT_BRIGHTNESS) / 100.0) * (float(MOON_BRIGHTNESS) / 100.0);
+    // Surface radiance uses incident sunlight, not the tiny irradiance at Earth.
+    return hapke * sunk * sun_origin_base_color;
 }

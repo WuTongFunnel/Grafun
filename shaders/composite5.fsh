@@ -1,25 +1,33 @@
 #version 450 compatibility
 #include "/lib/function.glsl"
+#include "/lib/12_cloud.glsl"
+#include "/lib/scene_positions.glsl"
+#if GF_WATER_RENDER_TYPE == 0
 #include "/lib/13_water_surface.glsl"
+#include "/lib/water_fog.glsl"
+#endif
 
+#ifdef GF_VOXEL_RT
+#include "/lib/voxel_trace.glsl"
+#endif
 uniform sampler3D atom;
 in vec2 texcoord;
 
 /* RENDERTARGETS: 12 */
 layout(location = 0) out vec4 finalcolor;
 
-// =============================================================
-// Grafun: Pixel-grid 2D DDA Screen Space Reflections
+#ifdef GRAFUN_REFLECTIONS
+#include "/lib/scene_trace.glsl"
+
+// Screen-space reflections with optional Hi-Z acceleration
 // Coordinate conventions:
 //   worldPos: camera-relative WORLD coordinates
 //   rayVS: camera/view coordinates (forward = negative Z)
 //   P0/P1: screen PIXELS; DDA visits each crossed pixel cell
 //   k=1/clip.w, Q=viewPos*k -> perspective-correct interpolation
 // =============================================================
-vec4 grafunSSR2DDDA(vec3 worldPos, vec3 normal, vec3 reflectionDir)
+vec4 grafunSSR(vec3 worldPos, vec3 normal, vec3 reflectionDir, bool waterSurface)
 {
-    const float BIG = 1e30;
-
     // The old SSR_STEP_SIZE now determines WORLD RAY REACH, not pixel stride.
     float maxDistance = max(SSR_STEP_SIZE, 0.001) * float(SSR_MAX_STEPS);
     float thickness = max(SSR_THICKNESS, 0.001);
@@ -34,188 +42,22 @@ vec4 grafunSSR2DDDA(vec3 worldPos, vec3 normal, vec3 reflectionDir)
     vec3 originWS = worldPos + normal * startBias
                               + reflectionDir * 0.04;
 
-    vec3 startVS = (gbufferModelView * vec4(originWS, 1.0)).xyz;
-    vec3 dirVS = mat3(gbufferModelView) * reflectionDir;
-    vec3 endVS = startVS + dirVS * maxDistance;
-
-    // Clip ONLY against the native near plane. DH extends the FAR plane.
-    vec4 nearH = gbufferProjectionInverse * vec4(0.0, 0.0, -1.0, 1.0);
-    float nearZ = nearH.z / nearH.w;
-    float safeNearZ = nearZ - 0.01;
-    if (startVS.z >= safeNearZ)
-        return vec4(0.0);
-
-    if (endVS.z >= safeNearZ)
-    {
-        float denom = endVS.z - startVS.z;
-        if (abs(denom) < 1e-7)
-            return vec4(0.0);
-        float tClip = clamp((safeNearZ - startVS.z) / denom, 0.0, 1.0);
-        endVS = mix(startVS, endVS, tClip);
-    }
-
-    vec4 clip0 = gbufferProjection * vec4(startVS, 1.0);
-    vec4 clip1 = gbufferProjection * vec4(endVS, 1.0);
-    if (clip0.w <= 0.0 || clip1.w <= 0.0)
-        return vec4(0.0);
-
-    vec2 P0 = (clip0.xy / clip0.w * 0.5 + 0.5) * resolution;
-    vec2 P1 = (clip1.xy / clip1.w * 0.5 + 0.5) * resolution;
-    vec2 D = P1 - P0;
-    if (dot(D, D) < 0.25)
-        return vec4(0.0);
-
-    // Starting point must be inside the viewport.
-    if (any(lessThan(P0, vec2(0.0))) ||
-        any(greaterThanEqual(P0, resolution)))
-        return vec4(0.0);
-
-    // Perspective-correct ray view position at screen-space fraction t:
-    //   viewPos(t) = mix(Q0, Q1, t) / mix(k0, k1, t)
-    float k0 = 1.0 / clip0.w;
-    float k1 = 1.0 / clip1.w;
-    vec3 Q0 = startVS * k0;
-    vec3 Q1 = endVS * k1;
-
-    // Amanatides-Woo DDA in 2D pixel grid, not world-space marching.
-    ivec2 cell = ivec2(floor(P0));
-    ivec2 stepCell = ivec2(sign(D));
-
-    float tDeltaX = BIG;
-    float tDeltaY = BIG;
-    float tMaxX   = BIG;
-    float tMaxY   = BIG;
-
-    if (abs(D.x) > 1e-7)
-    {
-        tDeltaX = abs(1.0 / D.x);
-        float nextX = floor(P0.x) + (D.x > 0.0 ? 1.0 : 0.0);
-        tMaxX = max((nextX - P0.x) / D.x, 0.0);
-    }
-    if (abs(D.y) > 1e-7)
-    {
-        tDeltaY = abs(1.0 / D.y);
-        float nextY = floor(P0.y) + (D.y > 0.0 ? 1.0 : 0.0);
-        tMaxY = max((nextY - P0.y) / D.y, 0.0);
-    }
-
-    float tEnter = 0.0;
-
-    for (int i = 0; i < SSR_MAX_STEPS; ++i)
-    {
-        // Advance to NEXT pixel cell. This skips the origin cell.
-        float tBoundary = min(tMaxX, tMaxY);
-        if (tBoundary >= 1.0 || tBoundary >= BIG * 0.5)
-            break;
-
-        bool stepX = tMaxX <= tMaxY + 1e-7;
-        bool stepY = tMaxY <= tMaxX + 1e-7;
-        if (stepX)
-        {
-            cell.x += stepCell.x;
-            tMaxX += tDeltaX;
-        }
-        if (stepY)
-        {
-            cell.y += stepCell.y;
-            tMaxY += tDeltaY;
-        }
-
-        tEnter = max(0.0, tBoundary);
-        float tExit = min(1.0, min(tMaxX, tMaxY));
-        if (tExit <= tEnter)
-            continue;
-
-        if (cell.x < 0 || cell.y < 0 ||
-            cell.x >= int(viewWidth) || cell.y >= int(viewHeight))
-            break;
-
-        vec2 sampleUV = (vec2(cell) + 0.5) / resolution;
-        // Empty pixels cannot contribute a geometry hit. Reject before the
-        // inverse perspective interpolation and the projection matrix multiply.
-        float sceneDepth = 1.0;
-#ifdef DISTANT_HORIZONS
-        bool sampleIsDistant = gfDhFrontAt(sampleUV);
-        float dhDepth = 1.0;
-        if (sampleIsDistant)
-        {
-            dhDepth = textureLod(dhDepthTex0, sampleUV, 0.0).r;
-            if (dhDepth >= 0.999999)
-                continue;
-        }
+    vec4 hit = gfTraceScene(originWS, reflectionDir, maxDistance, thickness, SSR_MAX_STEPS);
+    if (hit.w == 0.0) return vec4(0.0);
+    ivec2 px = ivec2(hit.xy * resolution);
+    vec4 source = texelFetch(colortex0, px, 0);
+#if defined(GF_SEPARATE_REFLECTION_FOG)
+    if (isEyeInWater == 1 && source.a > 1.5) {
+        vec3 receiver = texelFetch(colortex15, px, 0).xyz;
+        // Integrate from the reflecting interface toward the hit. The
+        // camera leg is applied after the Fresnel blend in composite6.
+        if (waterSurface)
+            source.rgb = gfMarchWaterView(source.rgb, worldPos, receiver, true, false, true, false);
         else
-#endif
-        {
-            sceneDepth = texelFetch(depthtex0, cell, 0).r;
-            if (sceneDepth >= 0.999999)
-                continue; // same no-geometry condition as V4
-        }
-
-        float tMid = 0.5 * (tEnter + tExit);
-
-        // Native clip-space Z/W is affine along the already-projected
-        // screen segment: ndcZ(t)=mix(clip0.z/clip0.w,clip1.z/clip1.w,t).
-        // Both endpoint clip.w values were checked positive at the top,
-        // so recomputing a perspective-correct rayVS and then multiplying
-        // by gbufferProjection is unnecessary for native candidates.
-#ifdef DISTANT_HORIZONS
-        if (sampleIsDistant)
-        {
-            // DH uses a different projection; keep its original test.
-            float kMid = mix(k0, k1, tMid);
-            vec3 rayVS = mix(Q0, Q1, tMid) / max(kMid, 1e-20);
-            vec4 dhClip = dhProjection * vec4(rayVS, 1.0);
-            if (dhClip.w <= 0.0 || abs(dhClip.z) > dhClip.w)
-                continue;
-        }
-        else
-#endif
-        {
-            float nativeNdcZ = mix(clip0.z * k0, clip1.z * k1, tMid);
-            if (abs(nativeNdcZ) > 1.0)
-                continue;
-        }
-
-        float sceneViewZ;
-#ifdef DISTANT_HORIZONS
-        if (sampleIsDistant)
-        {
-            sceneViewZ = gfDhViewPosition(sampleUV, dhDepth).z;
-        }
-        else
-#endif
-        {
-            vec4 sceneH = gbufferProjectionInverse * vec4(
-                sampleUV * 2.0 - 1.0, sceneDepth * 2.0 - 1.0, 1.0
-            );
-            if (abs(sceneH.w) < 1e-20)
-                continue;
-            sceneViewZ = sceneH.z / sceneH.w;
-        }
-
-        // Evaluate the range of ray depths traversed INSIDE THIS pixel.
-        // This prevents missing thin geometry when the ray moves a long
-        // distance in view space in only one screen-space pixel.
-        float zEnter = mix(Q0.z, Q1.z, tEnter) /
-            max(mix(k0, k1, tEnter), 1e-20);
-        float zExit = mix(Q0.z, Q1.z, tExit) /
-            max(mix(k0, k1, tExit), 1e-20);
-        float rayNearZ = max(zEnter, zExit);
-        float rayFarZ  = min(zEnter, zExit);
-
-        // View-space Z is negative in front of the camera.
-        // The scene surface must intersect or be just in front of the ray.
-        if (rayFarZ <= sceneViewZ &&
-            rayNearZ >= sceneViewZ - thickness)
-        {
-            // Avoid picking the very same surface that launched the ray.
-            if (i < 2)
-                continue;
-            return vec4(texelFetch(colortex0, cell, 0).rgb, 1.0);
-        }
+            source.rgb = gfWaterFog(source.rgb, vec3(0.0), receiver, false);
     }
-
-    return vec4(0.0);
+#endif
+    return vec4(source.rgb, 1.0);
 }
 
 void main()
@@ -228,6 +70,9 @@ void main()
     float alpha_g = materialFlags.g;
     float alpha_r = materialFlags.r;
     bool isWater = materialFlags.b > 0.5;
+#if GF_WATER_RENDER_TYPE == 1
+    if (isWater) return;
+#endif
 
 #ifdef DISTANT_HORIZONS
     if (gfDhFrontSky(texcoord)) return;
@@ -239,14 +84,7 @@ void main()
     // Match the translucent material threshold used by composite6.
     if (!isWater && alpha_r < 0.001 && wetness < 0.01) return;
 
-    vec3 worldPos = texture(colortex15, texcoord).rgb;
-#ifdef DISTANT_HORIZONS
-    if (gfDhFrontAt(texcoord))
-    {
-        float dhDepth = textureLod(dhDepthTex0, texcoord, 0.0).r;
-        worldPos = gfDhPlayerPosition(texcoord, dhDepth);
-    }
-#endif
+    vec3 worldPos = gfFrontPosition(ivec2(gl_FragCoord.xy));
 
     vec3 encodedNormal = texture(colortex5, texcoord).rgb;
     if (alpha_r < 0.001 && wetness > 0.01)
@@ -269,68 +107,158 @@ void main()
     // This is the incident direction expected by reflect().
     if (dot(worldPos, worldPos) <= 1e-10) return;
     vec3 incidentDir = normalize(worldPos);
+#if GF_WATER_RENDER_TYPE == 0
     if (isWater)
     {
         // Two-sided surface normal: face the observer, including underwater.
         if (dot(-incidentDir, worldNormal) < 0.0) worldNormal = -worldNormal;
+        vec3 surfaceNormal = worldNormal;
         worldNormal = grafunWaterNormal(worldNormal, worldPos);
+        if (isEyeInWater == 0)
+        {
+#ifdef Realtime_Sky
+            vec3 localUp = pcore;
+#else
+            vec3 localUp = vec3(0.0, 1.0, 0.0);
+#endif
+            if (dot(surfaceNormal, localUp) > 0.35)
+            {
+                // N = normalize(G + q*S). Keep reflect(I,N) above G by
+                // limiting only slopes that turn the ray toward the water.
+                float mu = max(dot(-incidentDir, surfaceNormal), 0.0);
+                vec3 slope = worldNormal / max(dot(worldNormal, surfaceNormal), 1e-5)
+                           - surfaceNormal;
+                float risk = max(2.0 * dot(incidentDir, slope)
+                               + mu * dot(slope, slope), 0.0);
+                float limit = 0.95 * mu;
+                float q = limit * inversesqrt(max(limit * limit + risk * risk, 1e-12));
+                worldNormal = normalize(surfaceNormal + q * slope);
+            }
+        }
     }
+#endif
     vec3 reflectDir = normalize(reflect(incidentDir, worldNormal));
 
-    vec4 ssr = grafunSSR2DDDA(worldPos, worldNormal, reflectDir);
+    vec4 ssr = vec4(0.0);
+#ifdef GF_WATER_SKY_ONLY
+    if (!isWater)
+#endif
+        ssr = grafunSSR(worldPos, worldNormal, reflectDir, isWater);
+    bool traceVoxelReflection = false;
+#if defined(GF_VOXEL_RT) && defined(GRAFUN_REFLECTIONS)
+    vec4 voxel = vec4(0.0);
+    // Underwater paths still use the dedicated water transport solution.
+    traceVoxelReflection = ssr.a < 0.5 && dot(reflectDir, worldNormal) > 0.0;
+#if GF_WATER_RENDER_TYPE == 0
+    traceVoxelReflection = traceVoxelReflection && isEyeInWater == 0;
+#endif
+#ifdef GF_WATER_SKY_ONLY
+    traceVoxelReflection = traceVoxelReflection && !isWater;
+#endif
+    if (traceVoxelReflection) {
+        voxel = gfVoxelReflection(worldPos, worldNormal, reflectDir);
+        // A fully covered hit needs neither clouds nor atmospheric integration.
+        if (voxel.a >= 1.0) ssr = voxel;
+    }
+#endif
     vec3 reflectColor = ssr.rgb;
 
-    // All reflective materials share the sky fallback on an SSR miss.
+#if GF_WATER_RENDER_TYPE == 0
+    // The eye-to-interface segment is integrated separately in composite6.
+    if (ssr.a < 0.5 && isWater && isEyeInWater == 1)
+    {
+        reflectColor = gfDeepWaterFallback(worldPos, reflectDir);
+#if defined(DEBUG_WATER_SSR_FALLBACK) && !defined(GF_WATER_SKY_ONLY)
+        reflectColor = vec3(1000.0, 0.0, 0.0);
+#endif
+    }
+    else
+#endif
     if (ssr.a < 0.5)
     {
-        vec3 reflectedOrigin = worldPos + worldNormal * 0.02;
+        vec3 reflectedOrigin = gfAirSamplePosition(worldPos + worldNormal * 0.02);
         // Test the curved horizon from the surface, including at high altitude.
         bool hitsGround = dot(reflectDir, reflectedOrigin - earth_core_position) < 0.0
                        && intersectGround(reflectedOrigin, reflectDir).y > 0.0;
-        if (hitsGround || gfShouldBlockLowerHemisphereSky(reflectDir))
+        if (hitsGround)
         {
             reflectColor = vec3(0.0);
+#ifdef DEBUG_WATER_SSR_FALLBACK
+            if (isWater) reflectColor = vec3(1000.0, 0.0, 0.0);
+#endif
         }
         else
         {
             // Screen-space miss: reflect the REAL sky, not black. Keep the
             // 8-step atmospheric reflection separate from direct-view atmosphere.
-            vec3 skyBase = skybackground(
-                reflectDir, vec2(0.0), 1.0, 0.0
+            // On a submerged reflector an off-screen sun must cross the
+            // interface too. A zero exit ray (TIR) gives no solar disc or glint.
+            vec3 solarRay = reflectDir;
+#ifdef GF_DUAL_WATER_SHADOW
+            if (!isWater && isEyeInWater == 1 && sun_world.y > 0.0) {
+                GfWaterRay water;
+                if (gfWaterRayAt(worldPos, gfPointReceiver(), gfWaterActiveLightDirection(), water)) {
+                    solarRay = gfFlatWaterAirRay(reflectDir);
+                }
+            }
+#endif
+            vec3 skyBase = gfSkyBackgroundDisc(
+                reflectDir, vec2(0.0), 1.0, 0.0, gfInsideSunDisc(solarRay)
             ).rgb;
-            vec2 atmosphereHit = intersectEarth(reflectDir, reflectedOrigin);
-            if (atmosphereHit.y > 0.0)
+#ifdef Realtime_SkyReflection
+            // Only non-voxel reflection paths integrate from the surface.
+            if (!traceVoxelReflection)
             {
-                vec3 atmosphereStart = reflectedOrigin
-                    + reflectDir * max(atmosphereHit.x, 0.0);
-                vec3 atmosphereEnd = reflectedOrigin
-                    + reflectDir * atmosphereHit.y;
-                reflectColor = Atomfog(
-                    skyBase, atmosphereStart, atmosphereEnd, 8
-                );
+                vec2 atmosphereHit = intersectEarth(reflectDir, reflectedOrigin);
+                reflectColor = skyBase;
+                if (atmosphereHit.y > 0.0)
+                {
+                    vec3 atmosphereStart = reflectedOrigin
+                        + reflectDir * max(atmosphereHit.x, 0.0);
+                    vec3 atmosphereEnd = reflectedOrigin + reflectDir * atmosphereHit.y;
+                    reflectColor = Atomfog(skyBase, atmosphereStart, atmosphereEnd, 8);
+                }
+#ifdef AIRGLOW
+                reflectColor += airglow(reflectedOrigin, reflectDir);
+#endif
             }
             else
+#endif
             {
-                reflectColor = skyBase;
+                reflectColor = gfSampleSkyViewScattering(reflectDir)
+                             + skyBase * onlyafterT(vec3(0.0), reflectDir);
             }
             // Compact specular sun/moon glints when SSR cannot hit the disc.
-            // No diffuse term. Retain the original 8-step reflected atmosphere.
-            float solarGlint = pow(max(dot(reflectDir, normalize(sun_world)), 0.0), 768.0);
+            float solarGlint = pow(max(dot(solarRay, normalize(sun_world)), 0.0), 768.0);
             reflectColor += 0.015 * light_color * solarGlint;
             if (sunAngle > 0.5)
             {
                 float lunarGlint = pow(max(dot(reflectDir, normalize(-sun_world)), 0.0), 1024.0);
                 reflectColor += 0.03 * moon_color * lunarGlint;
             }
+            reflectColor = gfCloudSky(reflectedOrigin, reflectDir, reflectColor, true);
         }
     }
 
+#if defined(GF_VOXEL_RT) && defined(GRAFUN_REFLECTIONS)
+    if (voxel.a > 0.0 && voxel.a < 1.0)
+        reflectColor = mix(reflectColor, voxel.rgb, voxel.a);
+#endif
     float cosTheta = clamp(dot(-incidentDir, worldNormal), 0.0, 1.0);
-    float t = pow(1.0 - cosTheta, 5.0);
-    float fresnel = isWater
-        ? grafunWaterFresnel(cosTheta)
-        : t; // preserve the previous non-water response
-
+#ifdef GF_DUAL_WATER_SHADOW
+    // Give the disc the same flat Fresnel angle as its transmitted ray.
+    // A wave normal can otherwise erase it near the critical angle.
+    if (isWater && isEyeInWater == 1 && sun_world.y > 0.0 &&
+        gfInsideSunDisc(gfFlatWaterAirRay(incidentDir)))
+        cosTheta = incidentDir.y;
+#endif
+    float fresnel = pow(1.0 - cosTheta, 5.0);
+#if GF_WATER_RENDER_TYPE == 0
+    if (isWater) fresnel = grafunWaterFresnel(cosTheta);
+#endif
     // Premultiplied reflection RGB; alpha stores water's F for compositing.
     finalcolor = vec4(fresnel * reflectColor, isWater ? fresnel : 0.0);
 }
+#else
+void main() { finalcolor = vec4(0.0); }
+#endif

@@ -10,13 +10,16 @@ out vec4 glcolor;
 out vec3 normal;
 void main() {
     calculateVertexCommon();
-vec4 viewPos = gl_ModelViewMatrix * gl_Vertex;
- vec3 gfWorldPosition = gfBuildWorldPosition(viewPos);
- gl_Position = ftransform();
- #ifdef TAA
- gl_Position.xy += djlitter * gl_Position.w;
+vec4 p = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
+    vec4 fp = spherical_mapping(p);
+    gl_Position = gbufferProjection * (gbufferModelView * fp);
+#ifdef TAA
+    vec3 gfWorldPosition = gfCartesianPosition(fp);
+     gl_Position.xy += djlitter * gl_Position.w;
  #endif
+#ifdef TAA
     gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
+#endif
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
 	glcolor = gl_Color;
 }

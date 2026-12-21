@@ -17,12 +17,16 @@ void main() {
 vec4 fp=spherical_mapping(p);
  vec4 viewPos = gbufferModelView * fp;
  gl_Position = gbufferProjection * viewPos;
+#ifdef TAA
  vec3 gfWorldPosition = gfCartesianPosition(fp);
+#endif
 
  #ifdef TAA
    gl_Position.xy+=(djlitter*gl_Position.w);
    #endif
+#ifdef TAA
     gfStorePreJitter3D(gfWorldPosition, gl_Position.w);
+#endif
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     // The quad midpoint and corner define the face's atlas rectangle.
     vec2 mid = (gl_TextureMatrix[0] * vec4(mc_midTexCoord, 0.0, 1.0)).xy;
@@ -31,6 +35,7 @@ vec4 fp=spherical_mapping(p);
 	lmcoord = lmcoord / (30.0 / 32.0) - (1.0 / 32.0);
 	glcolor = gl_Color;
 	normal = gl_NormalMatrix * gl_Normal; // this gives us the normal in view space
-normal = mat3(gbufferModelViewInverse) * normal; // this converts the normal to world/player space
+normal = mat3(gbufferModelViewInverse) * normal;
+    normal = gfBendNormal(p.xyz, normal);
 
 }

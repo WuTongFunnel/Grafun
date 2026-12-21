@@ -2,6 +2,9 @@
 #include "/lib/function.glsl"
 
 in vec2 texcoord;
+#ifdef GF_AUTO_WHITE_BALANCE
+flat in vec3 gfWhiteGain;
+#endif
 layout(location = 0) out vec4 color;
 
 // Camera path: Unreal-style Filmic curve.
@@ -324,6 +327,9 @@ vec3 gfApplyBrightness(vec3 displayRGB)
 // included in hdr before tone mapping and image adjustments.
 vec3 gfRenderDisplayRGB(vec3 hdr)
 {
+#ifdef GF_AUTO_WHITE_BALANCE
+    hdr *= gfWhiteGain;
+#endif
     hdr = max(hdr, vec3(0.00));
 
 #if GRAFUN_VIEW_MODE == 3
@@ -334,35 +340,27 @@ vec3 gfRenderDisplayRGB(vec3 hdr)
     vec3 mapped;
 
 #if GRAFUN_VIEW_MODE == 4
-    // Digital Camera: preserve the existing sensor clamp and Knee calculation.
-#if GRAFUN_CAMERA_SENSOR_CLAMP
-    hdr = min(hdr, vec3(1.0));
+    // Per-channel sensor saturation precedes the RGB knee.
+#ifdef GRAFUN_CAMERA_SENSOR_CLAMP
+    hdr = min(hdr, vec3(GRAFUN_CAMERA_CLIP_LEVEL));
 #endif
-    float kneeStart = clamp(GRAFUN_CAMERA_KNEE_START, 0.00, 1.00);
-    float kneeRange = max(1.0 - kneeStart, 0.0001);
-
-    // Method A: compress luminance, then scale RGB uniformly to preserve chromaticity.
-    float inputY = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
-    float outputY = inputY;
-    if (inputY > kneeStart)
+    float kneeStart = clamp(GRAFUN_CAMERA_KNEE_START, 0.0, 1.0);
+#ifdef GRAFUN_CAMERA_KNEE_PER_CHANNEL
+    float span = 1.0 - kneeStart;
+    vec3 excess = max(hdr - vec3(kneeStart), vec3(0.0));
+    mapped = min(hdr, vec3(kneeStart)) + span *
+        (vec3(1.0) - exp(-excess / max(span, 1e-6)));
+#else
+    float peak = max(hdr.r, max(hdr.g, hdr.b));
+    mapped = hdr;
+    if (peak > kneeStart)
     {
-        outputY = kneeStart + kneeRange *
-            (1.0 - exp(-(inputY - kneeStart) / kneeRange));
+        float span = 1.0 - kneeStart;
+        float compressedPeak = kneeStart + span *
+            (1.0 - exp(-(peak - kneeStart) / max(span, 1e-6)));
+        mapped *= compressedPeak / peak;
     }
-    vec3 luminanceKnee = inputY > 0.000001
-        ? hdr * (outputY / inputY)
-        : hdr;
-
-    // Method B: compress each channel independently; channels below the knee stay unchanged.
-    vec3 kneeStartRGB = vec3(kneeStart);
-    vec3 kneeRangeRGB = vec3(kneeRange);
-    vec3 compressedRGB = kneeStartRGB + kneeRangeRGB *
-        (vec3(1.0) - exp(-(max(hdr, kneeStartRGB) - kneeStartRGB) / kneeRangeRGB));
-    vec3 channelKnee = mix(hdr, compressedRGB, greaterThan(hdr, kneeStartRGB));
-
-    // 0.00 = luminance method; 1.00 = per-channel method.
-    float kneeMix = clamp(GRAFUN_CAMERA_KNEE_MIX, 0.0, 1.0);
-    mapped = mix(luminanceKnee, channelKnee, kneeMix);
+#endif
 #elif GRAFUN_VIEW_MODE == 0
     mapped = gfCameraFilmic(hdr);
 #elif GRAFUN_VIEW_MODE == 1

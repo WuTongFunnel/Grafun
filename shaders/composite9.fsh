@@ -1,14 +1,18 @@
 #version 450 compatibility
-const bool colortex6Nearest = true;
 #define GRAFUN_COMPOSITE8
 #define GRAFUN_COMPOSITE9
 #include "/lib/function.glsl"
+#include "/lib/scene_positions.glsl"
 uniform mat4 gbufferPreviousProjection;
 uniform mat4 gbufferPreviousModelView;
+uniform vec3 previousCameraPosition;
 uniform mat4 dhPreviousProjection;
 in vec2 texcoord;
 #ifdef Sun_Bloom
-flat in vec3 gfBloomSunTransmittance;
+flat in vec3 gfLensSunlight, gfLensMoonTransfer;
+#ifdef GF_DUAL_WATER_SHADOW
+flat in vec3 gfBloomSunDirection;
+#endif
 #endif
 flat in float gfExposureScale;
 /* RENDERTARGETS: 0,10,12 */
@@ -19,6 +23,8 @@ layout(location = 2) out vec4 sunBloomSeparate;
 
 
 //==================================================
+#ifdef TAA
+const bool colortex6Nearest = true;
 // Unified homogeneous Prev-Jitter data
 // colortex6 stores the 3D point sampled from the current triangle at the
 // previous-jitter screen location. In a static scene its unjittered projection
@@ -85,7 +91,13 @@ bool gfProjectUnifiedPrevJitter(vec4 data, vec2 preJitter, out vec2 historyUv)
     {
         // Keep native and DH points relative to preserve subpixel detail.
         precise vec3 cameraDelta = cameraPosition - previousCameraPosition;
-        precise vec3 previousCameraRelative = data.xyz + cameraDelta;
+        precise vec3 previousCameraRelative = data.xyz;
+        // The tangent origin moves with the camera. Preserve the stored point
+        // exactly when stationary, including interpolation on coarse DH faces.
+        if (any(notEqual(cameraDelta, vec3(0.0)))) {
+            vec3 p = spherical_unmapping(data.xyz);
+            previousCameraRelative = gfBendAt(p + cameraDelta, previousCameraPosition.y);
+        }
         previousView = gbufferPreviousModelView
             * vec4(previousCameraRelative, 1.0);
         if (tag >= 2.5)
@@ -202,10 +214,6 @@ vec3 gfHistoryCatmullRom9(vec2 uv)
 
 vec3 taa(vec3 Color)
 {
-    // Avoid the two reserved Earth state pixels in the temporal history.
-    if (gl_FragCoord.x < 4.0 && gl_FragCoord.y < 3.0)
-        return Color;
-
     vec2 preJitter;
     if (!gfGetSavedPreJitter(preJitter))
         return Color;
@@ -245,6 +253,7 @@ vec3 taa(vec3 Color)
     return mix(historyColor, Color, 0.03);
 }
 
+#endif // TAA
 float LinearToWindowDepth(float linDepth)
 {
     float A = gbufferProjection[2][2];
@@ -255,21 +264,6 @@ float LinearToWindowDepth(float linDepth)
 }
 void main()
 {
-    ivec2 px = ivec2(gl_FragCoord.xy);
-    if (all(equal(px, GF_EARTH_ROTATION_PIXEL)))
-    {
-        finalColor = vec4(texture(colortex0, texcoord).rgb, 1.0);
-        preColor = gfEarthFramePose();
-        gfApplyComposite10FromTaa(finalColor);
-        return;
-    }
-    if (all(equal(px, GF_EARTH_MARKER_PIXEL)))
-    {
-        finalColor = vec4(texture(colortex0, texcoord).rgb, 1.0);
-        preColor = vec4(GF_EARTH_MARKER, float(frameCounter % 65536));
-        gfApplyComposite10FromTaa(finalColor);
-        return;
-    }
     vec3 fColor = texture(colortex0, texcoord).xyz;
 #ifdef TAA
     vec3 taaResult = taa(fColor);
