@@ -10,10 +10,7 @@ const vec3 gfEarthMeanAlbedo = vec3(0.255, 0.263, 0.315);
 // Return radiance at the surface; the caller handles the camera path.
 vec3 gfAmbientEarth(vec3 n)
 {
-    // Use unattenuated celestial irradiance for this diffuse approximation.
-    float mu = dot(n, sun_world);
-    vec3 source = mu >= 0.0 ? light_color : moon_color;
-    vec3 diffuse = source * (abs(mu) / PI);
+    vec3 diffuse = gfEarthIrradiance(dot(n, sun_world)) / PI;
 #ifdef GF_EARTH_STAR_REFLECTION
     // Cosine-weighted sampling cancels the Lambertian 1/pi for stars.
     // Only evaluated in the small environment caches, never per screen pixel.

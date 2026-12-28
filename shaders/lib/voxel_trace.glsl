@@ -72,7 +72,7 @@ vec3 gfHitSkyIrradiance(GfVoxelHit hit)
     vec2 seed = gl_FragCoord.xy + hit.position.xz * 11.0 + hit.position.y * vec2(3.0, 7.0);
     vec2 xi = fract(vec2(dot(seed, vec2(0.75487767, 0.56984029)),
                          dot(seed, vec2(0.438289, 0.328173))));
-#ifdef TAA
+#ifdef GF_VOXEL_FRAME_PHASE
     xi = fract(xi + float(frameCounter & 63) * vec2(19.0, 41.0) / 64.0);
 #endif
     float phi = 2.0 * PI * xi.y;
@@ -108,10 +108,10 @@ vec3 gfVoxelRadiance(GfVoxelHit hit)
         vec3 bent = gfBendAt(hit.position, cameraPosition.y);
         vec4 clip = shadowProjection * (shadowModelView * vec4(bent, 1.0));
         // This is a grid intersection, not a quantized camera-depth sample.
-        GfShadowReceiver receiver = GfShadowReceiver(bentNormal, vec3(0.0), true);
+        GfShadowReceiver receiver = GfShadowReceiver(bentNormal, vec3(0.0), true, vec2(0.0));
         int row = dot(lightDir, sun_world) > 0.0 ? 1 : 2;
         vec3 direct = texelFetch(colortex14, ivec2(3, row), 0).rgb;
-        irradiance += direct * cosine * gfReceiverShadow(clip, receiver, false);
+        irradiance += direct * cosine * gfReceiverShadow(clip, receiver);
     }
     return albedo * irradiance / PI;
 }

@@ -44,12 +44,12 @@ vec3 gfWhiteCardTarget(vec3 skyIrradiance)
         receiver.normal = mat3(shadowModelView) * n;
 #endif
     }
-    vec3 shadow = gfReceiverShadow(clip, receiver, true);
     if (day && (sun_theta_c < 0.0 || dot(up, sun_world) < 0.0))
         sun *= sunCanReachPoint(gfAirSamplePosition(p), sun_world);
     vec3 direct = (day ? sun : moon) * max(dot(n, L), 0.0) * transmission;
     if (day) direct += moon * max(dot(n, -sun_world), 0.0);
-    irradiance += shadow * direct;
+    if (any(notEqual(direct, vec3(0.0))))
+        irradiance += gfReceiverShadow(clip, receiver) * direct;
 
     // The Lambertian 1/pi cancels during normalization.
     float Y = dot(irradiance, vec3(0.2126, 0.7152, 0.0722));

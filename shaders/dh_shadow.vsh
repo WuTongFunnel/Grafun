@@ -6,17 +6,14 @@
 out vec4 glcolor;
 flat out float isWater;
 out vec2 gfDhCameraXZ;
-#if GF_SHADOW_BIAS_TYPE != 0
+flat out vec3 gfDhWaterBaseNormal;
 noperspective out vec3 gfDhCasterClip;
-#endif
 #if GF_SHADOW_BIAS_TYPE == 2
 noperspective out vec3 gfDhCasterNormal;
 #endif
 
 void main()
 {
-    calculateVertexCommon();
-
     // Iris DH shaders provide dhMaterialId; mc_Entity is not supported for LODs.
 #ifdef DISTANT_HORIZONS
     isWater = (dhMaterialId == DH_BLOCK_WATER) ? 1.0 : 0.0;
@@ -35,14 +32,13 @@ void main()
     // Keep the original camera-relative XZ position for the native-range
     // cull. Test before spherical_mapping(), so the cutoff uses MC blocks.
     gfDhCameraXZ = p.xz;
+    gfDhWaterBaseNormal = mat3(shadowModelViewInverse) * (gl_NormalMatrix * gl_Normal);
 
     vec4 curvedPosition = spherical_mapping(p);
     gl_Position = shadowProjection * shadowModelView * curvedPosition;
 
     // Keep the same shadow-map distortion as native Grafun casters.
-#if GF_SHADOW_BIAS_TYPE != 0
     gfDhCasterClip = gl_Position.xyz;
-#endif
 #if GF_SHADOW_BIAS_TYPE == 2
     // Used only to undo raster interpolation at the warped texel center.
     vec3 flatNormal = mat3(shadowModelViewInverse) * (gl_NormalMatrix * gl_Normal);

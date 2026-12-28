@@ -1,6 +1,12 @@
 #ifdef GF_HIZ_SSR
 #include "/lib/hiz_layout.glsl"
+#ifdef GF_REFRACTION_DEMAND
+uniform usampler2D gfRefractionDemandSampler;
+#endif
 layout(rg32f) uniform readonly image2D gfDepthTiles;
+#if !defined(GF_TRACE_OPAQUE) && defined(GRAFUN_REFLECTIONS)
+uniform usampler2D gfReflectionDemandSampler;
+#endif
 #endif
 // Coordinate conventions:
 //   worldPos: camera-relative WORLD coordinates
@@ -9,7 +15,7 @@ layout(rg32f) uniform readonly image2D gfDepthTiles;
 //   k=1/clip.w, Q=viewPos*k -> perspective-correct interpolation
 // =============================================================
 // Returns pixel center UV, distance along the normalized ray, validity.
-vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickness, int budget)
+vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickness)
 {
     const float BIG = 1e30;
     vec2 resolution = vec2(viewWidth, viewHeight);
@@ -18,8 +24,8 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
     vec3 endVS = startVS + dirVS * maxDistance;
 
     // Clip ONLY against the native near plane. DH extends the FAR plane.
-    vec4 nearH = gbufferProjectionInverse * vec4(0.0, 0.0, -1.0, 1.0);
-    float nearZ = nearH.z / nearH.w;
+    float nearZ = (gbufferProjectionInverse[3][2] - gbufferProjectionInverse[2][2])
+                / (gbufferProjectionInverse[3][3] - gbufferProjectionInverse[2][3]);
     float safeNearZ = nearZ - 0.01;
     if (startVS.z >= safeNearZ)
         return vec4(0.0);
@@ -83,14 +89,23 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
     }
 
 #ifdef GF_HIZ_SSR
-    int level = 2;
-    ivec2 screenSize = ivec2(resolution);
-    bool tilesReady = all(greaterThanEqual(imageSize(gfDepthTiles),
-        ivec2(screenSize.x / 2 + screenSize.x / 4, screenSize.y / 2)));
+    vec2 delta = vec2(tDeltaX, tDeltaY);
+    bvec2 increasing = greaterThan(stepCell, ivec2(0));
+    ivec2 screenSize=ivec2(resolution);
+    int topLevel=gfHiZTopLevel(screenSize),level=topLevel;
+    bool tilesReady=gfHiZUsable(screenSize,imageSize(gfDepthTiles));
+#if !defined(GF_TRACE_OPAQUE) && defined(GRAFUN_REFLECTIONS)
+    // A skipped atlas contains previous-frame depths. Fall back to exact
+    // pixel DDA if a caller ever asks for a ray despite a zero flag.
+    tilesReady = tilesReady && texelFetch(gfReflectionDemandSampler, ivec2(0), 0).r != 0u;
+#endif
+#endif
+#if defined(GF_REFRACTION_DEMAND) && defined(GF_HIZ_SSR)
+    tilesReady = tilesReady && texelFetch(gfRefractionDemandSampler, ivec2(0), 0).r != 0u;
 #endif
     float tEnter = 0.0;
 
-    for (int i = 0; i < budget; ++i)
+    for (int i = 0; ; ++i)
     {
 #ifdef GF_TRACE_OPAQUE
         // A refracted ray can stay inside its starting pixel.
@@ -130,21 +145,17 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
         // Preserve the original two self-hit exclusions. Jump only over
         // disjoint depth intervals, leaving the next crossing to the DDA.
         if (tilesReady && i >= 2) {
+            vec2 boundary = vec2(tMaxX, tMaxY);
+            float a = -mix(Q0.z,Q1.z,tEnter) / max(mix(k0,k1,tEnter),1e-20);
             bool skipped = false;
             for (; level > 0; --level) {
-                int width = 1 << level;
-                ivec2 tile = cell >> level;
-                ivec2 lo = tile * width;
-                if (any(greaterThan(lo + width, screenSize))) continue;
-                ivec2 last = mix(lo, lo + width - 1, greaterThan(stepCell, ivec2(0)));
+                ivec2 width=gfHiZTileSize(screenSize,level),tile=cell/width,lo=tile*width;
+                ivec2 last=mix(lo,min(lo+width,screenSize)-1,increasing);
                 ivec2 remaining = abs(last - cell);
-                vec2 delta = vec2(tDeltaX, tDeltaY);
-                vec2 boundary = vec2(tMaxX, tMaxY);
                 vec2 exits = boundary + vec2(remaining) * delta;
                 float endT = min(1.0, min(exits.x, exits.y));
                 vec2 bounds = imageLoad(gfDepthTiles, gfTileAddress(screenSize,tile,level)).rg;
                 if (!(bounds.x > 0.0) || isnan(bounds.y)) break;
-                float a = -mix(Q0.z,Q1.z,tEnter) / max(mix(k0,k1,tEnter),1e-20);
                 float b = -mix(Q0.z,Q1.z,endT) / max(mix(k0,k1,endT),1e-20);
                 float pad = 1e-5 * max(1.0,max(a,b));
                 if (max(a,b)+pad >= bounds.x && min(a,b)-pad <= bounds.y+thickness)
@@ -155,7 +166,7 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
                 cell += advance * stepCell;
                 tMaxX += float(advance.x)*tDeltaX;
                 tMaxY += float(advance.y)*tDeltaY;
-                level = min(level+1,5);
+                level = min(level+1,topLevel);
                 skipped = true;
                 break;
             }
@@ -168,33 +179,40 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
         // inverse perspective interpolation and the projection matrix multiply.
         float sceneDepth = 1.0;
 #ifdef DISTANT_HORIZONS
+        bool sampleIsDistant;
         #ifdef GF_TRACE_OPAQUE
-        bool sampleIsDistant = gfDhOpaqueAt(sampleUV);
-#else
-        bool sampleIsDistant = gfDhFrontAt(sampleUV);
-#endif
-        float dhDepth = 1.0;
-        if (sampleIsDistant)
-        {
-#ifdef GF_TRACE_OPAQUE
-            dhDepth = textureLod(dhDepthTex1, sampleUV, 0.0).r;
-#else
-            dhDepth = textureLod(dhDepthTex0, sampleUV, 0.0).r;
-#endif
-            if (dhDepth >= 0.999999)
+        // Native opaque geometry owns the rear G-buffer when present.
+        // Otherwise use the actual DH opaque depth, not the native sky value.
+        float candidateDepth = texelFetch(depthtex1, cell, 0).r;
+        sampleIsDistant = false;
+        if (candidateDepth >= 1.0) {
+            candidateDepth = texelFetch(dhDepthTex1, cell, 0).r;
+            sampleIsDistant = candidateDepth < 1.0;
+        }
+        if (!sampleIsDistant)
+            sceneDepth = candidateDepth;
+        #else
+        float candidateDepth = gfDhFrontDepthAt(cell, sampleIsDistant);
+        if (!sampleIsDistant)
+            sceneDepth = candidateDepth;
+        #endif
+        float dhDepth = candidateDepth;
+        if (sampleIsDistant) {
+            if (dhDepth >= 1.0)
                 continue;
+        } else if (sceneDepth >= 1.0) {
+            continue;
         }
-        else
-#endif
-        {
-#ifdef GF_TRACE_OPAQUE
-            sceneDepth = texelFetch(depthtex1, cell, 0).r;
 #else
-            sceneDepth = texelFetch(depthtex0, cell, 0).r;
+        // Match the depth layer used by the corresponding Hi-Z build.
+        #ifdef GF_TRACE_OPAQUE
+        sceneDepth = texelFetch(depthtex1, cell, 0).r;
+        #else
+        sceneDepth = texelFetch(depthtex0, cell, 0).r;
+        #endif
+        if (sceneDepth >= 1.0)
+            continue;
 #endif
-            if (sceneDepth >= 0.999999)
-                continue; // same no-geometry condition as V4
-        }
 
         float tMid = 0.5 * (tEnter + tExit);
 
@@ -225,17 +243,18 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
 #ifdef DISTANT_HORIZONS
         if (sampleIsDistant)
         {
-            sceneViewZ = gfDhViewPosition(sampleUV, dhDepth).z;
+            sceneViewZ = gfDhViewZ(sampleUV, dhDepth);
         }
         else
 #endif
         {
-            vec4 sceneH = gbufferProjectionInverse * vec4(
-                sampleUV * 2.0 - 1.0, sceneDepth * 2.0 - 1.0, 1.0
-            );
-            if (abs(sceneH.w) < 1e-20)
+            float ndcZ = sceneDepth * 2.0 - 1.0;
+            float sceneW = gbufferProjectionInverse[2][3] * ndcZ
+                         + gbufferProjectionInverse[3][3];
+            if (abs(sceneW) < 1e-20)
                 continue;
-            sceneViewZ = sceneH.z / sceneH.w;
+            sceneViewZ = (gbufferProjectionInverse[2][2] * ndcZ
+                        + gbufferProjectionInverse[3][2]) / sceneW;
         }
 
         // Evaluate the range of ray depths traversed INSIDE THIS pixel.
@@ -269,4 +288,3 @@ vec4 gfTraceScene(vec3 originWS, vec3 direction, float maxDistance, float thickn
 
     return vec4(0.0);
 }
-

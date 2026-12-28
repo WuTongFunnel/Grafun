@@ -226,22 +226,26 @@ vec3 gfApplySharedImageAdjustments(vec3 linearDisplayRGB)
     vec3 c = max(linearDisplayRGB, vec3(0.00));
 
     // Temperature: warm <-> cool, applied as linear-light channel gains.
-    float warmGain = exp2(GRAFUN_IMAGE_TEMPERATURE * 0.20);
-    c *= vec3(warmGain, 1.00, 1.00 / warmGain);
+    if (GRAFUN_IMAGE_TEMPERATURE != 0.00) {
+        float warmGain = exp2(GRAFUN_IMAGE_TEMPERATURE * 0.20);
+        c *= vec3(warmGain, 1.00, 1.00 / warmGain);
+    }
 
     // iPhone-style Tint: green <-> magenta, not HSV hue rotation.
     // Positive values move toward magenta (R+B); negative values toward green.
     // Apply in linear RGB as a white-balance gain and normalize the gains so
     // a neutral gray keeps its luminance instead of becoming brighter/darker.
-    float tintGain = exp2(GRAFUN_IMAGE_TINT * 0.20);
-    vec3 tintGains = vec3(tintGain, 1.00 / tintGain, tintGain);
-    const vec3 tintLumaWeights = vec3(0.2126, 0.7152, 0.0722);
-    float neutralTintY = dot(tintGains, tintLumaWeights);
-    c *= tintGains / max(neutralTintY, 1e-6);
+    if (GRAFUN_IMAGE_TINT != 0.00) {
+        float tintGain = exp2(GRAFUN_IMAGE_TINT * 0.20);
+        vec3 tintGains = vec3(tintGain, 1.00 / tintGain, tintGain);
+        const vec3 tintLumaWeights = vec3(0.2126, 0.7152, 0.0722);
+        float neutralTintY = dot(tintGains, tintLumaWeights);
+        c *= tintGains / max(neutralTintY, 1e-6);
+    }
 
     // Neutral at 1.00; preserve the existing linear 18% gray pivot.
-    c = vec3(0.18)
-      + (c - vec3(0.18)) * GRAFUN_IMAGE_CONTRAST;
+    if (GRAFUN_IMAGE_CONTRAST != 1.00)
+        c = vec3(0.18) + (c - vec3(0.18)) * GRAFUN_IMAGE_CONTRAST;
 
     return clamp(c, vec3(0.00), vec3(1.00));
 }
@@ -372,6 +376,13 @@ vec3 gfRenderDisplayRGB(vec3 hdr)
     // All SDR view modes, including Digital Camera, now share the same
     // linear-light temperature/tint/contrast stage and display-domain controls.
     mapped = gfApplySharedImageAdjustments(mapped);
+    // Both display-domain controls are exact no-ops. Skip the sRGB round
+    // trip; the final output stage applies the single required gamma.
+    // Constants make this branch fold away at shader compile time.
+    if (abs(GRAFUN_IMAGE_BRIGHTNESS) < 0.00001 &&
+        abs(GRAFUN_IMAGE_VIBRANCE) < 0.00001)
+        return clamp(mapped, vec3(0.00), vec3(1.00));
+
     vec3 displayRGB = pow(
         clamp(mapped, vec3(0.00), vec3(1.00)),
         vec3(1.00 / 2.20)
@@ -410,11 +421,52 @@ vec3 gfSampleDisplayRGB(vec2 uv)
     return gfRenderDisplayRGB(gfGetCombinedHDR(safeUV));
 }
 
+#ifdef GF_OUTPUT_DITHER
+uint gfOutputDitherHash(uint value)
+{
+    value = value * 747796405u + 2891336453u;
+    uint word = ((value >> ((value >> 28u) + 4u)) ^ value) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float gfOutputDitherNoise(ivec2 pixel, uint channel)
+{
+    uint seed = uint(pixel.x) * 0x9e3779b9u
+              ^ uint(pixel.y) * 0x85ebca6bu
+              ^ channel * 0xc2b2ae35u;
+    return float(gfOutputDitherHash(seed) >> 8u) * (1.0 / 16777216.0) - 0.5;
+}
+#endif
+
 void main()
 {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+
+#ifdef DEBUG_SPACE_LIMB_MASK
+    // Left third: bypass all scene buffers, TAA, exposure, bloom and tone
+    // mapping. Compare the mathematical silhouette against the middle third
+    // (same mask through post-processing) and the ordinary right third.
+    if (gfCameraRadius >= MC_ar && texcoord.x < 1.0/3.0) {
+        dvec2 uv = dvec2(gl_FragCoord.xy) / dvec2(double(viewWidth), double(viewHeight));
+        dvec4 clip = dvec4(2.0 * uv - 1.0, 1.0, 1.0);
+        dvec4 view = dmat4(gbufferProjectionInverse) * clip;
+        dvec3 ray = normalize(dmat3(mat3(gbufferModelViewInverse)) * view.xyz);
+        if (view.w < 0.0) ray = -ray;
+        dvec3 offset = -dvec3(earth_core_position) / double(MC_r);
+        dvec3 transverse = cross(offset, ray);
+        bool hit = dot(transverse, transverse) <= 1.0 && dot(offset, ray) < 0.0;
+        color = vec4(hit ? vec3(0.35,0.8,0.35) : vec3(0.015), 1.0);
+        return;
+    }
+#endif
     // Combine scene, Bloom, and sun/moon halo in HDR before any display
     // mapping or image adjustment. There is no separate glow reconstruction.
-    vec3 combinedHDR = gfGetCombinedHDR(texcoord);
+    vec3 combinedHDR = max(texelFetch(colortex0, pixel, 0).rgb, vec3(0.0));
+#ifdef Bloom
+    vec3 glow = gfBloomTent9(colortex4, texcoord, 2);
+    combinedHDR = mix(combinedHDR, glow, BLOOM_INTENSITY);
+#endif
+    combinedHDR += max(texelFetch(colortex12, pixel, 0).rgb, vec3(0.0));
     vec3 center = gfRenderDisplayRGB(combinedHDR);
 
     if (GRAFUN_IMAGE_SHARPNESS > 0.0001)
@@ -442,8 +494,14 @@ void main()
     // One unified output-gamma stage for every view mode.
     // Filmic / ACES / AgX have returned to linear after their display-domain
     // adjustment operations; HDR and Digital Camera are already linear here.
-    color = vec4(
-        pow(max(center, vec3(0.00)), vec3(1.00 / 2.20)),
-        1.00
+    vec3 outputRGB = pow(max(center, vec3(0.00)), vec3(1.00 / 2.20));
+#ifdef GF_OUTPUT_DITHER
+    vec3 dither = vec3(
+        gfOutputDitherNoise(pixel, 0u),
+        gfOutputDitherNoise(pixel, 1u),
+        gfOutputDitherNoise(pixel, 2u)
     );
+    outputRGB = max(outputRGB + dither / 255.0, vec3(0.00));
+#endif
+    color = vec4(outputRGB, 1.00);
 }

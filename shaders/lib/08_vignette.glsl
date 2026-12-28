@@ -26,6 +26,7 @@ float Vignette_integralRect(vec3 fp, float a)
 float  Vignette_classic(vec3 fp)
 {
    float cosp=1.0/length(fp);
-      float fk=pow(cosp,4.0);
+      float cosp2=cosp*cosp;
+      float fk=cosp2*cosp2;
       return fk;
 }

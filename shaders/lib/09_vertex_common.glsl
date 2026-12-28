@@ -31,7 +31,7 @@ vec3 gfAtmosphereCameraPosition()
     return vec3(cameraPosition.x, max(cameraPosition.y, MC_sealevel), cameraPosition.z);
 }
 #include "/lib/14_earth_rotation.glsl"
-const float sunk = 1000.0;
+const float sunk = GF_SCENE_LIGHT_SCALE;
 #if BLOCKLIGHT_STRENGTH == 100
 const vec3 blocklightColor = sunk * (3.0 / 2600.0) * vec3(BLOCKLIGHT_COLOR_R, BLOCKLIGHT_COLOR_G, BLOCKLIGHT_COLOR_B);
 #else
@@ -50,12 +50,16 @@ GRAFUN_COMMON_IO vec3 sun_view;
 GRAFUN_COMMON_IO vec3 sun_world;
 GRAFUN_COMMON_IO vec3 light_color;
 GRAFUN_COMMON_IO vec3 sun_see_color;
-// Stellar and airglow calibration at the original 100% solar setting.
-float gfNightReferenceRadiance()
+// Approximate whole-sky catalog-integrated starlight (Gaia DR3 + Hipparcos, Johnson V).
+// Photopic catalog reference only: not total sky brightness, local airglow or DGL.
+const float gfMilkyWayCatalogMeanCdM2 = 101e-6;
+const float gfMilkyWayReferenceSunLux = 127500.0;
+// Solid-angle-weighted Rec.709 Y after decoded linear sampling and the render-time Galactic-latitude gain.
+const float gfMilkyWayVisualMeanY = 0.004620242857;
+const float gfMilkyWayLightMeanY = 0.004624153274;
+float gfMilkyWayRadianceScale(float mapMeanY)
 {
-    float radius = radians(0.25 * float(SUN_SIZE) / 100.0);
-    return sunk * sun_origin_base_color.r * (float(SUN_COLOR_R) / 100.0)
-         / (2.0 * PI * (1.0 - cos(radius)));
+    return (sunk / gfMilkyWayReferenceSunLux) * (gfMilkyWayCatalogMeanCdM2 / mapMeanY);
 }
 GRAFUN_COMMON_IO vec3 moon_color;
 GRAFUN_COMMON_IO float moon_phase;
@@ -110,6 +114,7 @@ GRAFUN_COMMON_IO mat3 gfStarRotation;
 // Existing helpers are defined by function.glsl after this include.
 // Keep the original rotation implementation, including its coefficients.
 vec3 rotateVectorAroundAxis(vec3 v, vec3 axis, float angle);
+vec3 rotateVectorAroundAxisSC(vec3 v, vec3 axis, float s, float c);
 
 
 #if defined(GRAFUN_COMPOSITE8) && defined(Sun_Bloom)
@@ -122,9 +127,9 @@ vec3 rotateVectorAroundAxis(vec3 v, vec3 axis, float angle);
     float Vignette_integralRect(vec3 fp, float a);
 #endif
 
-vec3 calculateVertexStarColumn(vec3 column, vec3 sunAxis, float angle)
+vec3 calculateVertexStarColumn(vec3 column, vec3 sunAxis, float sinAngle, float cosAngle)
 {
-    column = rotateVectorAroundAxis(column, sunAxis, -angle);
+    column = rotateVectorAroundAxisSC(column, sunAxis, sinAngle, cosAngle);
     column = rotateVectorAroundAxis(column, sunAxis, radians(-90.0));
     return rotateVectorAroundAxis(column, vec3(1.0, 0.0, 0.0), radians(60.0));
 }
@@ -133,7 +138,7 @@ void calculateVertexCommon()
 {
     // Sun, moon and camera values: none depend on gl_Vertex or texcoord.
     // Synodic cycle, full moon at midnight on day zero.
-    moon_phase = 2.0 * PI * fract((mod(float(worldDay), 29.53059)
+    moon_phase =2.0 * PI * fract((mod(float(worldDay), 29.53059)
         + float(worldTime) / 24000.0 - 0.75) / 29.53059);
     sun_view = normalize(sunPosition);
     sun_world = mat3(gbufferModelViewInverse) * sun_view;
@@ -144,7 +149,10 @@ void calculateVertexCommon()
 #if SUN_COLOR_R != 100 || SUN_COLOR_G != 100 || SUN_COLOR_B != 100
     light_color *= vec3(SUN_COLOR_R, SUN_COLOR_G, SUN_COLOR_B) / 100.0;
 #endif
-    #if SUN_SIZE == 100
+    // The visible sun disc belongs to the sky/stars rendering chain.
+    // Local ground-fog lighting attenuation is handled by the fog integration,
+    // not by modifying this shared sunlight source.
+#if SUN_SIZE == 100
     sun_see_color = light_color / (2.0 * PI * (1.0 - cos(radians(0.25))));
 #else
     sun_see_color = light_color / (2.0 * PI * (1.0 - cos(radians(0.25 * float(SUN_SIZE) / 100.0))));
@@ -158,7 +166,7 @@ void calculateVertexCommon()
     moon_color *= float(MOONLIGHT_BRIGHTNESS) / 100.0;
 #endif
     sun_theta_c = dot(sun_world, vec3(0.0, 1.0, 0.0));
-    sun_theta_s = sqrt(1.0 - pow(sun_theta_c, 2.0));
+    sun_theta_s = sqrt(max(0.0, 1.0 - sun_theta_c * sun_theta_c));
     // Clamp the atmosphere only. Terrain, water depth and reprojection use the real camera.
     float skyAltitude = gfAtmosphereCameraPosition().y - MC_sealevel;
     gfCameraRadius = MC_r + skyAltitude;
@@ -182,9 +190,11 @@ void calculateVertexCommon()
         - vec3(0.0, skyAltitude, 0.0);
     gfMoonIntersectionC = dot(gfMoonCore, gfMoonCore) - moon_r * moon_r;
     gfMoonInside = length(gfMoonCore) < moon_r ? 1.0 : 0.0;
-    gfMoonSunWorld = rotateVectorAroundAxis(sun_world, normalize(sunAxis - dot(sunAxis, sun_world) * sun_world), moon_phase);
-    gfMoonBasisZ = normalize(sun_world);
-    gfMoonBasisY = normalize(sunAxis - dot(sunAxis, gfMoonBasisZ) * gfMoonBasisZ);
+    vec3 moonTangent = sunAxis - dot(sunAxis, sun_world) * sun_world;
+    vec3 moonBasisY = normalize(moonTangent);
+    gfMoonSunWorld = rotateVectorAroundAxis(sun_world, moonBasisY, moon_phase);
+    gfMoonBasisZ = sun_world;
+    gfMoonBasisY = moonBasisY;
     gfMoonBasisX = cross(gfMoonBasisY, gfMoonBasisZ);
 
 #ifdef GF_EARTH_ADVANCE
@@ -197,12 +207,13 @@ void calculateVertexCommon()
     // Build columns using the original three transforms, not a replacement
     // rotation formula. The fragment stage only applies the resulting matrix.
     float angle = sunAngle * 2.0 * PI;
+    float starSin = sin(-angle);
+    float starCos = cos(-angle);
     gfStarRotation = mat3(
-        calculateVertexStarColumn(vec3(1.0, 0.0, 0.0), sunAxis, angle),
-        calculateVertexStarColumn(vec3(0.0, 1.0, 0.0), sunAxis, angle),
-        calculateVertexStarColumn(vec3(0.0, 0.0, 1.0), sunAxis, angle)
+        calculateVertexStarColumn(vec3(1.0, 0.0, 0.0), sunAxis, starSin, starCos),
+        calculateVertexStarColumn(vec3(0.0, 1.0, 0.0), sunAxis, starSin, starCos),
+        calculateVertexStarColumn(vec3(0.0, 0.0, 1.0), sunAxis, starSin, starCos)
     );
-#ifdef GF_STAR_SCATTERING
     // Remove the globe atlas's initial 180-degree yaw. Transport the
     // celestial frame along the same path as the planet beneath the camera.
     vec4 pose = gfEarthPose;
@@ -210,7 +221,6 @@ void calculateVertexCommon()
                              gfEarthRotateVector(pose, vec3(0,1,0)),
                              gfEarthRotateVector(pose, vec3(0,0,1)));
     gfStarRotation *= mat3(-1,0,0, 0,1,0, 0,0,-1) * localToGlobe;
-#endif
 
     #if defined(GRAFUN_COMPOSITE8) && defined(Sun_Bloom)
         // Fixed-coordinate texture reads use the same pass's current textures.
@@ -241,7 +251,7 @@ void calculateVertexCommon()
             // .a is promoted from the previous frame histogram in composite7.
     gfExposureDivisor = texelFetch(colortex14, ivec2(4, 1), 0).a;
         #else
-            gfExposureDivisor = 0.0;
+            gfExposureDivisor = log2(sunk / GF_REFERENCE_LIGHT_SCALE);
         #endif
         #ifdef Vignette
             float fy = 1.0 / gbufferProjection[1][1];

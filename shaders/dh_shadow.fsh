@@ -1,18 +1,19 @@
 #version 450 compatibility
 #include "/lib/00_globals.glsl"
-uniform float far;
+#define GF_SHADOW_PRESENCE_WRITER
+#include "/lib/shadow_presence.glsl"
 #if GF_WATER_RENDER_TYPE == 0
 #define GRAFUN_WATER_CASTER
 #include "/lib/water_shadow.glsl"
 #endif
 
+uniform int renderStage;
 in vec4 glcolor;
 flat in float isWater;
 in vec2 gfDhCameraXZ;
-#if GF_SHADOW_BIAS_TYPE != 0
+flat in vec3 gfDhWaterBaseNormal;
 #include "/lib/shadow_caster_depth.glsl"
 noperspective in vec3 gfDhCasterClip;
-#endif
 #if GF_SHADOW_BIAS_TYPE == 2
 noperspective in vec3 gfDhCasterNormal;
 #endif
@@ -30,26 +31,32 @@ layout(location = 0) out vec4 color;
 
 void main()
 {
+#if GF_SHADOW_BIAS_TYPE != 2
+    // Derivatives must run before any lanes discard.
+    vec3 dx = dFdx(gfDhCasterClip), dy = dFdy(gfDhCasterClip);
+#endif
+    if (dot(gfDhCameraXZ, gfDhCameraXZ) < far * far) discard;
+    if (isWater <= 0.5 && glcolor.a < 0.1) discard;
 #if GF_SHADOW_BIAS_TYPE == 2
     gl_FragDepth = gfShadowCasterDepth(gfDhCasterClip, gfDhCasterNormal);
-#elif GF_SHADOW_BIAS_TYPE == 1
+#else
     mat3 inv = mat3(shadowProjectionInverse);
-    vec3 face = cross(inv * dFdx(gfDhCasterClip), inv * dFdy(gfDhCasterClip));
+    vec3 face = cross(inv * dx, inv * dy);
     face *= inversesqrt(max(dot(face, face), 1e-30));
     gl_FragDepth = gfShadowCasterDepth(gfDhCasterClip, face);
+#if GF_SHADOW_BIAS_TYPE == 1
     bool transparent = isWater > 0.5 || glcolor.a < 0.999;
     gfNormalColor = transparent ? vec4(0.0) : vec4(face, 1.0);
 #endif
-    // DH terrain inside the native far plane must not cast horizon shadows.
-    // Keep only the distant-horizon geometry at distances >= far.
-    if (length(gfDhCameraXZ) < far)
-        discard;
+#endif
     if (isWater > 0.5) {
 #if GF_WATER_RENDER_TYPE == 0
-        color = gfEncodeWaterShadow(gfDhCameraXZ + cameraPosition.xz);
+        gfMarkShadowCaster(GF_SHADOW_WATER_BIT);
+        color = gfEncodeWaterShadow(gfDhCameraXZ + cameraPosition.xz, gfDhWaterBaseNormal);
         return;
 #else
         if (glcolor.a <= 0.0) discard;
+        gfMarkShadowCaster(GF_SHADOW_WATER_BIT);
         color = vec4(mix(vec3(1.0), glcolor.rgb, glcolor.a), 0.5);
         return;
 #endif
@@ -58,7 +65,7 @@ void main()
     // DH LODs supply their albedo/opacity through vertex color, not gtexture UVs.
     color = glcolor;
 
-    if (color.a < 0.1)
-        discard;
+    if (glcolor.a < 0.999 || renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT)
+        gfMarkShadowCaster(GF_SHADOW_TRANSPARENT_BIT);
     color.a = 0.5; // Values above 0.75 are reserved for water.
 }

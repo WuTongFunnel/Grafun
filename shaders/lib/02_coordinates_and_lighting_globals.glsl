@@ -10,15 +10,16 @@ vec3 viewPos = projectAndDivide(gbufferProjectionInverse, NDCPos);
 vec3 feetPlayerPos = (gbufferModelViewInverse * vec4(viewPos, 1.0)).xyz;
 return feetPlayerPos;
   }
-  vec3 rotateVectorAroundAxis(vec3 v, vec3 axis, float angle) {
-    float s = sin(angle);
-    float c = cos(angle);
+  vec3 rotateVectorAroundAxisSC(vec3 v, vec3 axis, float s, float c) {
     float oc = 1.0 - c;
     return vec3(
         (oc * axis.x * axis.x + c) * v.x + (oc * axis.x * axis.y - axis.z * s) * v.y + (oc * axis.x * axis.y + axis.y * s) * v.z,
         (oc * axis.x * axis.y + axis.z * s) * v.x + (oc * axis.y * axis.y + c) * v.y + (oc * axis.y * axis.z - axis.x * s) * v.z,
         (oc * axis.x * axis.z - axis.y * s) * v.x + (oc * axis.y * axis.z + axis.x * s) * v.y + (oc * axis.z * axis.z + c) * v.z
     );
+  }
+  vec3 rotateVectorAroundAxis(vec3 v, vec3 axis, float angle) {
+    return rotateVectorAroundAxisSC(v, axis, sin(angle), cos(angle));
   }
     float E(vec3 m)
     {
@@ -98,8 +99,9 @@ vec3 gfBendCovector(vec3 p, vec3 n)
     float angle = d / MC_r;
     float radius = MC_r + (cameraPosition.y - MC_sealevel + p.y);
     vec2 axis = p.xz / max(d, 1e-12);
-    float sn = angle * gfSinc(angle), cs = cos(angle);
-    float invSinc = 1.0 / max(gfSinc(angle), 1e-8);
+    float sinc = gfSinc(angle);
+    float sn = angle * sinc, cs = cos(angle);
+    float invSinc = 1.0 / max(sinc, 1e-8);
     vec2 tangent = n.xz * (MC_r / radius);
     float along = dot(tangent, axis);
     vec2 xz = tangent * invSinc + axis * (along * (cs - invSinc) + n.y * sn);

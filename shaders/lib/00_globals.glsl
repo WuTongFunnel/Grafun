@@ -5,14 +5,19 @@
 #if defined(GF_AUTO_WHITE_BALANCE) && GF_WHITE_BALANCE_TYPE == 3
 #define GF_SKY_CARD
 #endif
-#if !defined(Realtime_Skylight) && !defined(GF_VOXEL_RT)
+// Shared cosine-weighted sky cache is used for surface reflection.
 #define GF_SKY_FACES
+// Preserve the projection scale. Iris culls casters at 2048 * 0.0625 = 128 blocks.
+const float shadowDistance = 2048.0;
+#ifdef GF_FAR_SCREEN_SHADOWS
+const float shadowDistanceRenderMul = 0.0625;
+const float gfCasterRadius = shadowDistance * shadowDistanceRenderMul;
+#else
+// Iris clamps this projection ceiling to the effective client/server distance.
+// A negative multiplier would instead apply the separate Iris slider.
+const float shadowDistanceRenderMul = 1.0;
 #endif
-const float shadowDistance = 512; // [64 128 256 384 512 768 1024]
-// defines the total radius in which we sample (in pixels)
-#define SHADOW_RADIUS 2// [0.00 0.125 0.25 0.50 0.75 1.00 1.50 2.00 3.00 4.00]
-// controls how many samples we take for every pixel we sample
-#define SHADOW_RANGE  6 // [1 2 3 4 6]
+uniform float far;
 uniform sampler2D shadowtex0;
 uniform sampler2D shadowtex1;
 uniform sampler2D transmittance;
@@ -21,9 +26,11 @@ uniform sampler2D ozone;
 uniform sampler2D starmaplight;
 uniform sampler3D cloudNoiseTex;
 uniform sampler2D Earthpicture;
-const int shadowMapResolution =4096; // [512 1024 2048 4096 8192]
+const int shadowMapResolution = 2048; // [512 1024 2048 4096 8192]
 const bool shadowtex0Nearest = true;
-const bool shadowtex1Nearest = true;
+const bool shadowtex1Nearest = false;
+// Iris separate hardware sampler; raw shadowtex1 is still bound for texelFetch.
+const bool shadowHardwareFiltering = true;
 const float sunPathRotation=rotation;
 const bool shadowcolor0Nearest = true;
 #if GF_SHADOW_BIAS_TYPE == 1
@@ -63,10 +70,11 @@ uniform sampler2D colortex9;
 const bool colortex13Clear = false;
 const bool colortex10Clear = false;
 uniform sampler2D colortex10;
-uniform sampler2D colortex11;
 uniform sampler2D colortex12;
 uniform sampler2D colortex13;
 uniform sampler2D colortex14;
+// Full-sphere mean environment radiance shared by fog and plants.
+const ivec2 GF_GENERIC_SKY_CACHE_POS = ivec2(3, 0);
 uniform sampler2D colortex15;
 uniform int heldBlockLightValue;
 uniform sampler2D depthtex0;
@@ -83,5 +91,8 @@ uniform float wetness;
 // Exposure mipmaps are local to composite7. Bloom uses explicit passes.
 const bool colortex14Clear = false;
 const bool colortex7Clear = false;
+// colortex12 is reused for translucent lighting, reflections, then lens effects.
+const bool colortex15Clear = false;
+const bool colortex12Clear = false;
 uniform sampler2D dhDepthTex1;
 #endif // GRAFUN_GLOBAL_UNIFORMS_GLSL

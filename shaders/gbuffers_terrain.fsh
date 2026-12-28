@@ -8,7 +8,7 @@ uniform sampler2D gtexture;
 // colortex14 is accessed by texelFetch at LOD 0: no mipmap required.
 uniform float alphaTestRef = 0.1;
 /*
-const int colortex10Format = RGBA16F;
+const int colortex10Format = RGB16F;
 */
 /*
 const int colortex12Format = RGBA16F;
@@ -16,21 +16,22 @@ const int colortex12Format = RGBA16F;
 in vec2 lmcoord;
 in vec2 texcoord;
 flat in vec4 gfTerrainUvRect;
+flat in float gfPlantSunTag;
 in vec4 glcolor;
 
 in vec3 normal;
 
 #ifdef TAA
-/* RENDERTARGETS: 0,1,2,3,6 */
+/* RENDERTARGETS: 0,9,1,2,3,6 */
 #else
-/* RENDERTARGETS: 0,1,2,3 */
+/* RENDERTARGETS: 0,9,1,2,3 */
 #endif
 layout(location = 0) out vec4 color;
-layout(location = 1) out vec4 lightmapData;
-layout(location = 2) out vec4 encodedNormal;
-layout(location = 3) out vec4 watercolor;
+layout(location = 2) out vec4 lightmapData;
+layout(location = 3) out vec4 encodedNormal;
+layout(location = 4) out vec4 watercolor;
 #ifdef TAA
-layout(location = 4) out vec4 prevJitter3D;
+layout(location = 5) out vec4 prevJitter3D;
 #endif
 
 #define TERRAIN_AF 1 // [1 2 4 8 16]
@@ -62,7 +63,9 @@ vec4 sampleTerrainAF(vec2 uv) {
     // Limit LOD before the mip footprint exceeds the face.
     vec2 faceSize = round(2.0 * halfSize * size);
     float faceLod = floor(log2(max(1.0, min(faceSize.x, faceSize.y))));
-    float lod = min(log2(width), min(faceLod, float(textureQueryLevels(gtexture) - 1)));
+    // textureLod clamps at the sampler's highest available mip. The face and
+    // footprint bounds are already sufficient; no per-fragment level query.
+    float lod = min(log2(width), faceLod);
     vec2 safeRadius = max(halfSize - 0.5 * exp2(ceil(lod)) / size, vec2(0.0));
     vec2 lo = mid - safeRadius;
     vec2 hi = mid + safeRadius;
@@ -83,17 +86,27 @@ vec4 sampleTerrainAF(vec2 uv) {
 #endif
 }
 
-void main() {
+void gfSceneColorMain() {
 #ifdef TAA
     vec3 preJitterPosition = gfSamplePreJitter3D();
 #endif
-    color = sampleTerrainAF(texcoord) * glcolor;
+    // separateAo stores occlusion in vertex alpha. Only atlas alpha controls coverage.
+    color = sampleTerrainAF(texcoord);
     if (color.a < alphaTestRef) discard;
+    color.rgb *= glcolor.rgb;
 
     watercolor = vec4(1, 1, 1, 0);
     lightmapData = vec4(lmcoord, 0.0, 1.0);
-    encodedNormal = vec4(normal * 0.5 + 0.5, 1.0);
+    // Normal alpha tags 2.0 for grass, 3.0 for leaves; 1.0 for other terrain.
+    encodedNormal = vec4(normal * 0.5 + 0.5, gfPlantSunTag);
 #ifdef TAA
     prevJitter3D = vec4(preJitterPosition, 1.0);
 #endif
+}
+
+// Separate signed alpha from packed HDR RGB.
+layout(location = 1) out vec4 gfSceneAlphaOut;
+void main() {
+    gfSceneColorMain();
+    gfSceneAlphaOut = vec4(glcolor.a, 0.0, 0.0, 1.0);
 }

@@ -52,6 +52,16 @@ float intersectCapsSolidAngle(float alpha, float beta, float gamma) {
 
     return clamp(omega, 0.0, capSolidAngle(min(alpha, beta)));
 }
+// Unit directional sunlight. Match the CUDA horizon test, including tangency.
+float gfAirSunVisible(vec3 p, vec3 unitDir)
+{
+    vec3 radial = p - earth_core_position;
+    float r = length(radial);
+    if (r < MC_r) return 0.0;
+    float horizon = -sqrt(max(0.0, (r - MC_r) * (r + MC_r)));
+    return step(horizon, dot(radial, unitDir));
+}
+
 float sunCanReachPoint(vec3 P, vec3 sunDir)
 {
 
@@ -77,6 +87,18 @@ float sunCanReachPoint(vec3 P, vec3 sunDir)
     return clamp(sun_visible / sun_s, 0.0, 1.0);
 }
 
+// Stable space sphere roots in radius units. The impact parameter avoids
+// cancellation between two large squared distances at the planet limb.
+vec2 gfSpaceRaySphere(vec3 origin, vec3 direction, float radius)
+{
+    vec3 offset = (origin - earth_core_position) / radius;
+    float impact = length(cross(offset, direction));
+    if (impact > 1.0) return vec2(-1.0);
+    float halfChord = sqrt(max((1.0-impact)*(1.0+impact), 0.0));
+    float along = -dot(offset, direction);
+    return vec2(along - halfChord, along + halfChord) * radius;
+}
+
 vec2 intersectEarth(vec3 p, vec3 q)
 {
     vec3 oc = q - earth_core_position;
@@ -98,18 +120,17 @@ vec4 opticalDepthColor(float cosvalue,float r)
 {
 
 float u=clamp(0.5*cosvalue+0.5,0.0,1.0),v=clamp((r-MC_r)/MC_atom_height,0.0,1.0);
-vec4 ocolor=texture(transmittance,vec2(u,v));
+vec4 ocolor=textureLod(transmittance,vec2(u,v),0.0);
 //ocolor.rgb;
 return ocolor;
 }
 vec2 intersectGround(vec3 ro, vec3 rd);
 
-vec4 getOpticalDepth(vec3 P, vec3 dir)
+bool gfAirLookupGeometry(vec3 P, vec3 dir, out float mu, out float r)
 {
-    dir = normalize(dir);
-
+    // dir is unit length at every call site; avoid repeating normalize per LUT lookup.
     vec3 OP = P - earth_core_position;
-    float r = length(OP);
+    r = length(OP);
     vec3 samplePoint = P;
 
     // If the sample starts inside the solid Earth, advance it to the
@@ -118,7 +139,7 @@ vec4 getOpticalDepth(vec3 P, vec3 dir)
     {
         vec2 groundHit = intersectGround(P, dir);
         if (groundHit.y < 0.0)
-            return vec4(0.0);
+            return false;
 
         samplePoint = P + dir * groundHit.y;
         OP = samplePoint - earth_core_position;
@@ -128,9 +149,9 @@ vec4 getOpticalDepth(vec3 P, vec3 dir)
     if (r > MC_ar)
     {
         // Intersect the atmosphere sphere in the forward ray direction.
-        float nt = intersectEarth(dir, samplePoint).x;
+        float nt = gfSpaceRaySphere(samplePoint, dir, MC_ar).x;
         if (nt < 0.0)
-            return vec4(0.0);
+            return false;
 
         samplePoint += nt * dir;
         OP = samplePoint - earth_core_position;
@@ -138,8 +159,15 @@ vec4 getOpticalDepth(vec3 P, vec3 dir)
     }
 
     vec3 up = OP / max(r, 1e-6);
-    float mu = dot(up, dir);
+    mu = dot(up, dir);
 
+    return true;
+}
+
+vec4 getOpticalDepth(vec3 P, vec3 dir)
+{
+    float mu, r;
+    if (!gfAirLookupGeometry(P, dir, mu, r)) return vec4(0.0);
     return opticalDepthColor(mu, r);
 }
 
@@ -179,57 +207,41 @@ float miePhase(float cosTheta)
     const float mie_g = 0.76;
 
     float g2 = mie_g * mie_g;
+    float phaseBase = 1.0 + g2 - 2.0 * mie_g * cosTheta;
 
     return (1.0 / (4.0 * PI)) *
            (1.0 - g2) /
-           pow(1.0 + g2 - 2.0 * mie_g * cosTheta, 1.5);
+           (phaseBase * sqrt(phaseBase));
 }
-vec3 getOzoneOpticalDepth(vec3 P, vec3 dir)
+vec3 gfOzoneAt(float mu, float r)
 {
-    dir = normalize(dir);
-
-    vec3 OP = P - earth_core_position;
-    float r = length(OP);
-
-    // Keep ozone lookup consistent with the main optical-depth lookup:
-    // underground samples are moved to the forward ground-sphere exit.
-    if (r < MC_r)
-    {
-        vec2 groundHit = intersectGround(P, dir);
-        if (groundHit.y < 0.0)
-            return vec3(0.0);
-
-        P += dir * groundHit.y;
-        OP = P - earth_core_position;
-        r = length(OP);
-    }
-
-    if (r > MC_ar)
-    {
-        float nt = intersectEarth(dir, P).x;
-        if (nt < 0.0)
-            return vec3(0.0);
-
-        P += nt * dir;
-        OP = P - earth_core_position;
-        r = length(OP);
-    }
-
-    vec3 up = OP / max(r, 1e-6);
-    float mu = dot(up, dir);
-
     vec2 uv = vec2(
         clamp(0.5 * mu + 0.5, 0.0, 1.0),
         clamp((r - MC_r) / MC_atom_height, 0.0, 1.0)
     );
 
-    return texture(ozone, uv).rgb;
+    return textureLod(ozone, uv, 0.0).rgb;
 }
+vec3 getOzoneOpticalDepth(vec3 P, vec3 dir)
+{
+    float mu, r;
+    if (!gfAirLookupGeometry(P, dir, mu, r)) return vec3(0.0);
+    return gfOzoneAt(mu, r);
+}
+
+vec4 gfAirDepthPair(vec3 P, vec3 dir, out vec3 ozoneTau)
+{
+    float mu, r;
+    ozoneTau = vec3(0.0);
+    if (!gfAirLookupGeometry(P, dir, mu, r)) return vec4(0.0);
+    ozoneTau = gfOzoneAt(mu, r);
+    return opticalDepthColor(mu, r);
+}
+
 vec3 onlyafterT(vec3 P, vec3 dir)
 {
-    vec4 tau = getOpticalDepth(P, dir);
-
-    vec3 ozoneTau = getOzoneOpticalDepth(P, dir);
+    vec3 ozoneTau;
+    vec4 tau = gfAirDepthPair(P, dir, ozoneTau);
 
     return exp(-(
         tau.rgb +
@@ -281,28 +293,69 @@ vec3 point_mulitscatter(vec3 p, vec3 lightDir)
     float radius = length(radial);
     return gfMultiScatterResponse(dot(radial / radius, lightDir), radius);
 }
-#ifdef GF_STAR_SCATTERING
-#include "/lib/star_scattering.glsl"
-#endif
+#include "/lib/airglow_scattering.glsl"
+#include "/lib/night_scattering.glsl"
+// Allocate quadratic intervals toward the lowest point of a space ray.
+// The old near-camera distribution is retained below the atmosphere.
+float gfSpaceDensitySample(float t, float closest)
+{
+    if (t <= closest && closest > 1e-6) {
+        float x = 1.0 - t / closest;
+        return closest * (1.0 - x*x);
+    }
+    if (closest < 1.0 - 1e-6) {
+        float x = (t - closest) / (1.0 - closest);
+        return closest + (1.0 - closest) * x*x;
+    }
+    return t;
+}
+
+const float GF_LOCAL_FOG_HEIGHT_FALLOFF = 0.05;
+float gfLowAirWeight(float altitude)
+{
+    return 1.0 - smoothstep(2.0, 5.0, altitude * GF_LOCAL_FOG_HEIGHT_FALLOFF);
+}
+
+// Integral of 1-smoothstep(2,5,h/H) in scale-height units.
+float gfLowAirIntegral(float x)
+{
+    float t = clamp((x - 2.0) / 3.0, 0.0, 1.0);
+    return min(x, 2.0) + 3.0 * t * (1.0 - t*t*(1.0 - 0.5*t));
+}
+
+// A single orbital march interval can span the entire transition.
+float gfLowAirFraction(float h0, float h1)
+{
+    vec2 x = vec2(h0, h1) * GF_LOCAL_FOG_HEIGHT_FALLOFF;
+    if (min(x.x, x.y) >= 5.0) return 0.0;
+    if (max(x.x, x.y) <= 2.0) return 1.0;
+    if (abs(x.y-x.x) < 0.001) return gfLowAirWeight(0.5*(h0+h1));
+    return clamp((gfLowAirIntegral(x.y)-gfLowAirIntegral(x.x))/(x.y-x.x), 0.0, 1.0);
+}
+
 vec3 Atomfog(
     vec3 color,
     vec3 startPos,
     vec3 endPos,
     int rm_t,
-    bool quadraticSampling
+    bool quadraticSampling, out vec3 lowAir
 )
 {
+    lowAir = vec3(0.0);
     float rm_all_l = length(endPos - startPos);
 
     if (rm_all_l/MC_atom_height <= 0.0 || rm_t <= 0)
         return color;
 
     vec3 rm_v = (endPos - startPos) / rm_all_l;
+    bool spaceDensitySampling = quadraticSampling && gfCameraRadius >= MC_ar;
+    float closest = spaceDensitySampling
+        ? clamp(dot(earth_core_position - startPos, rm_v) / rm_all_l, 0.0, 1.0)
+        : 0.0;
 
-    float rm_dx = rm_all_l / float(rm_t);
 
     float sun_view_cos = clamp(
-        dot(rm_v, normalize(sun_world)),
+        dot(rm_v, sun_world),
         -1.0,
         1.0
     );
@@ -312,7 +365,7 @@ vec3 Atomfog(
 
     // 仅当 sunangle > 0.5 时计算月光，避免白天执行月光相关开销。
     // sunangle 需要由当前光影包的全局 uniform / include 提供。
-    bool moonEnabled = sunAngle > 0.5;
+    bool moonEnabled = (MOONLIGHT_BRIGHTNESS != 0) && sunAngle > 0.5;
     float moon_r_phase = 0.0;
     float moon_m_phase = 0.0;
 
@@ -320,7 +373,7 @@ vec3 Atomfog(
     {
         // 月光沿 -sun_world 方向入射。
         float moon_view_cos = clamp(
-            dot(rm_v, -normalize(sun_world)),
+            dot(rm_v, -sun_world),
             -1.0,
             1.0
         );
@@ -329,19 +382,13 @@ vec3 Atomfog(
     }
 
     vec3 allcolor =color;
+#ifndef GF_FULL_SKY_RAYS
+    vec3 pathT = vec3(1.0);
+#endif
 
-    vec3 rm_p = endPos - 0.5 * rm_v * rm_dx;
-
-    vec4 backsigema = getOpticalDepth(
-        endPos,
-        rm_v
-    );
-   vec3 Ozonebacksigema = getOzoneOpticalDepth(
-        endPos,
-        rm_v
-    );
-    vec4 frontsigema = vec4(0);
-    vec3 Ozonefrontsigema = vec3(0);
+    // Local density supplies segment tau here. Only ozone needs endpoint LUTs.
+    float farHeight = length(endPos - earth_core_position) - MC_r;
+    vec3 Ozonebacksigema = getOzoneOpticalDepth(endPos, rm_v);
     for (int i = 0; i < rm_t; i++)
     {
         // Traverse from the far end toward the camera. Quadratic sampling
@@ -353,8 +400,8 @@ vec3 Atomfog(
         {
             float a = float(rm_t - 1 - i) / float(rm_t);
             float b = float(rm_t - i) / float(rm_t);
-            u0 = a * a;
-            u1 = b * b;
+            u0 = spaceDensitySampling ? gfSpaceDensitySample(a, closest) : a*a;
+            u1 = spaceDensitySampling ? gfSpaceDensitySample(b, closest) : b*b;
         }
         else
         {
@@ -365,11 +412,10 @@ vec3 Atomfog(
         float segmentStart = u0 * rm_all_l;
         float segmentEnd = u1 * rm_all_l;
         float segmentLength = segmentEnd - segmentStart;
-        rm_p = startPos + rm_v * (0.5 * (segmentStart + segmentEnd));
+        vec3 rm_p = startPos + rm_v * (0.5 * (segmentStart + segmentEnd));
         vec3 checkTp = startPos + rm_v * segmentStart;
 
-        frontsigema = getOpticalDepth(checkTp, rm_v);
-        Ozonefrontsigema = getOzoneOpticalDepth(checkTp, rm_v);
+        vec3 Ozonefrontsigema = getOzoneOpticalDepth(checkTp, rm_v);
         vec4 rm_p_sigema = grafunSegmentTau(rm_p, rm_v, segmentLength);
          vec3 Ozonerm_p_sigema = max(Ozonefrontsigema - Ozonebacksigema, vec3(0.0));
 
@@ -391,11 +437,14 @@ vec3 Atomfog(
         ocolor *= rm_p_T;
 
         float m_s = 0.92;
-#ifdef GF_STAR_SCATTERING
-        scatter_color += gfStarSegment(rm_p, rm_v, i, rm_p_sigema, Ozonerm_p_sigema, m_s);
+#ifndef GF_FULL_SKY_RAYS
+        pathT *= rm_p_T;
+#if defined(AIRGLOW) && defined(GF_AIRGLOW_SCATTERING) && AIRGLOW_BRIGHTNESS != 0
+        scatter_color += gfAirglowSegment(rm_p, rm_p_sigema, Ozonerm_p_sigema, m_s, rm_p_T);
+#endif
 #endif
 
-        float visble = sunCanReachPoint(rm_p, sun_world);
+        float visble = gfAirSunVisible(rm_p, sun_world);
         float moon_visble = 0.0;
         if (moonEnabled)
         {
@@ -427,13 +476,28 @@ vec3 Atomfog(
         }
 
 
-        backsigema = frontsigema;
         Ozonebacksigema=Ozonefrontsigema;
+        float nearHeight = length(checkTp - earth_core_position) - MC_r;
+        lowAir = lowAir * rm_p_T + scatter_color * gfLowAirFraction(nearHeight, farHeight);
+        farHeight = nearHeight;
         allcolor = ocolor + scatter_color;
     }
 
+#ifdef GF_FULL_SKY_RAYS
+    allcolor += gfNightRay(startPos, rm_v, true);
+#else
+    // Remove the attenuated tail beyond a finite reflection/fog segment.
+    allcolor += max(vec3(0.0), gfNightRay(startPos, rm_v, false)
+                 - pathT * gfNightRay(endPos, rm_v, false));
+#endif
     return allcolor;
 }
+vec3 Atomfog(vec3 color, vec3 a, vec3 b, int steps, bool quadratic)
+{
+    vec3 unused;
+    return Atomfog(color, a, b, steps, quadratic, unused);
+}
+
 // Preserve the original uniform-step API for every existing caller.
 vec3 Atomfog(vec3 color, vec3 startPos, vec3 endPos, int rm_t)
 {
@@ -511,12 +575,11 @@ vec3 subAtomfog(vec3 color, vec3 rayOrigin, vec3 pixel_world, float depth);
 
 vec3 airglow(vec3 position, vec3 direction)
 {
-    float C557 = 7.69e-15 * gfNightReferenceRadiance();
-    float C630 = 1.69e-15 * gfNightReferenceRadiance();
-
-    // CIE 1931 2-degree color matching functions
-    const vec3 CMF557 = vec3(0.5566, 0.9973, 0.0047);
-    const vec3 CMF630 = vec3(0.6424, 0.2650, 0.0000);
+#if AIRGLOW_BRIGHTNESS == 0
+    return vec3(0.0);
+#else
+    const float C557 = gfAirglowEmission557;
+    const float C630 = gfAirglowEmission630;
 
     // 4-point Gauss-Legendre quadrature
     const float GX[4] = float[4](
@@ -565,7 +628,7 @@ vec3 airglow(vec3 position, vec3 direction)
 
         float C = green ? C557 : C630;
 
-        vec3 CMF = green ? CMF557 : CMF630;
+        vec3 CMF = green ? gfAirglowCMF557 : gfAirglowCMF630;
 
         float innerR = MC_r + minH / worldToKm;
         float outerR = MC_r + maxH / worldToKm;
@@ -667,13 +730,14 @@ vec3 airglow(vec3 position, vec3 direction)
     }
 
     // CIE XYZ -> Linear sRGB
-    vec3 RGB = vec3(
-         3.2406 * XYZ.x - 1.5372 * XYZ.y - 0.4986 * XYZ.z,
-        -0.9689 * XYZ.x + 1.8758 * XYZ.y + 0.0415 * XYZ.z,
-         0.0557 * XYZ.x - 0.2040 * XYZ.y + 1.0570 * XYZ.z
-    );
+    vec3 RGB = gfAirglowXYZToRGB * XYZ;
 
-    return onlyafterT(position,direction)*max(RGB, vec3(0.0));
+    vec3 radiance = onlyafterT(position,dir)*max(RGB, vec3(0.0));
+#if AIRGLOW_BRIGHTNESS != 100
+    radiance *= float(AIRGLOW_BRIGHTNESS) / 100.0;
+#endif
+    return radiance;
+#endif
 }
 
 
@@ -688,17 +752,38 @@ vec3 gfAirSamplePosition(vec3 p)
     return p + radial * ((MC_r + gfSeaEpsilon() - r) / max(r, 1e-6));
 }
 
-vec3 gfOceanScatter(vec3 origin, vec3 reflected)
+vec3 gfOceanScatter(vec3 origin, vec3 reflected, out vec3 lowAir)
 {
+    lowAir = vec3(0.0);
     float t = intersectEarth(reflected, origin).y;
     if (t <= 1e-4) return vec3(0.0);
-    return Atomfog(vec3(0.0), origin, origin + t * reflected, 16);
+    return Atomfog(vec3(0.0), origin, origin + t * reflected, 16, false, lowAir);
 }
 
 #ifdef GF_READ_OCEAN_VIEW
-vec3 gfReadOceanView(vec3 dir);
+vec4 gfReadOceanView(vec3 dir);
 #endif
 
+// Bilinear filtering of the original Earth texture in its encoded color space.
+// Wrap longitude and clamp latitude to preserve the atlas seam and poles.
+vec3 gfFilteredEarthAtlas(vec2 uv)
+{
+    ivec2 size = max(textureSize(Earthpicture, 0), ivec2(1));
+    vec2 coord = uv * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(coord));
+    vec2 f = fract(coord);
+    int x0 = (base.x + size.x) % size.x;
+    int x1 = (x0 + 1) % size.x;
+    int y0 = clamp(base.y, 0, size.y - 1);
+    int y1 = clamp(base.y + 1, 0, size.y - 1);
+    vec3 c00 = texelFetch(Earthpicture, ivec2(x0, y0), 0).rgb;
+    vec3 c10 = texelFetch(Earthpicture, ivec2(x1, y0), 0).rgb;
+    vec3 c01 = texelFetch(Earthpicture, ivec2(x0, y1), 0).rgb;
+    vec3 c11 = texelFetch(Earthpicture, ivec2(x1, y1), 0).rgb;
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+#include "/lib/sky_irradiance.glsl"
 vec3 earth(
     vec3 groundPoint,
     vec3 viewDir
@@ -711,27 +796,11 @@ vec3 earth(
     // 直接对球面法线做球面经纬度映射，不再将球面展开为平面。
     // Earthpicture 应为标准的等距圆柱（经纬度）全球纹理。
     vec2 earthuv = earthSphericalUV(normal);
-    vec3 earthcolor = 0.88*pow(texture(Earthpicture, earthuv).rgb, vec3(2.2));
+    vec3 earthcolor = 0.88*pow(gfFilteredEarthAtlas(earthuv), vec3(2.2));
     if (E(earthcolor) > 0.006)
     {
-        // Preserve the Earth diffuse skylight used in the earlier Grafun version.
-        vec3 sunlight =
-            clamp(dot(sun_world, normal), 0.0, 1.0)
-            * light_color;
-                vec3 moonlight =
-            clamp(dot(-sun_world, normal), 0.0, 1.0)
-            * moon_color;
-        vec3 skylightColor = vec3(0.0);
-  //sunlight*=onlyafterT(groundPoint, sun_world);
-  //moonlight*=onlyafterT(groundPoint, -sun_world);
-       /* const uint SKY_SAMPLES = 16u;
-        for (uint i = 0u; i < SKY_SAMPLES; ++i)
-        {
-            vec3 sampleDir = HammersleyCosHemisphereDir(i, SKY_SAMPLES, normal);
-            skylightColor += subAtomfog(skybackground(sampleDir, vec2(0.0, 9.0), 1.0, 1.0).rgb, groundPoint, sampleDir, 1.0);
-        }
-        skylightColor *= PI / float(SKY_SAMPLES);*/
-              vec3 starlightColor = vec3(0.0);
+        vec3 incident = gfEarthIrradiance(dot(normal, sun_world));
+        vec3 starlightColor = vec3(0.0);
         {
         
                 const uint SKY_SAMPLES = 16u;
@@ -743,22 +812,29 @@ vec3 earth(
             starlightColor += airglow(groundPoint, sampleDir);
 #endif
         }
-        skylightColor *= PI / float(SKY_SAMPLES);
+        starlightColor *= PI / float(SKY_SAMPLES);
     }
-        return earthcolor * (moonlight+ sunlight+skylightColor+ starlightColor) / PI;
+        return earthcolor * (incident + starlightColor) / PI;
     }
     vec3 reflectedDir = normalize(reflect(viewDir, normal));
     float mu = clamp(dot(-viewDir, normal), 0.0, 1.0);
     vec3 origin = groundPoint + normal * gfSeaEpsilon();
     // Keep high-frequency stars and Fresnel outside the scattering cache.
     vec3 background = skybackground(reflectedDir, vec2(0.0), 1, 0).rgb;
+    vec3 localFogTransmittance = vec3(1.0);
 #ifdef GF_READ_OCEAN_VIEW
-    vec3 scattering = gfReadOceanView(viewDir);
+    vec4 oceanView = gfReadOceanView(viewDir);
+    vec3 scattering = oceanView.rgb;
+    localFogTransmittance = vec3(oceanView.a);
 #else
-    vec3 scattering = gfOceanScatter(origin, reflectedDir);
+    vec3 unusedLow;
+    vec3 scattering = gfOceanScatter(origin, reflectedDir, unusedLow);
 #endif
-    float F = 0.0204 + 0.9796 * pow(1.0 - mu, 5.0);
-    return F * (scattering + onlyafterT(origin, reflectedDir) * background);
+    float fresnelOneMinus = 1.0 - mu;
+    float fresnelSquared = fresnelOneMinus * fresnelOneMinus;
+    float F = 0.0204 + 0.9796 * fresnelSquared * fresnelSquared * fresnelOneMinus;
+    return F * (scattering + localFogTransmittance
+              * onlyafterT(origin, reflectedDir) * background);
 }
 
 
@@ -768,7 +844,9 @@ vec3 earth(
 // ============================================================
 float gfEarthSurfaceDistance(vec3 rayOrigin, vec3 dir)
 {
-    vec2 hit = intersectGround(rayOrigin, dir);
+    vec2 hit = gfCameraRadius >= MC_ar
+        ? gfSpaceRaySphere(rayOrigin, dir, MC_r)
+        : intersectGround(rayOrigin, dir);
     if (hit.y < 0.0) return -1.0;
 
     float epsilon = max(1e-4, abs(MC_r) * 1e-7);
@@ -807,9 +885,10 @@ vec3 atmosphere(
     vec3 color,
     float depth,
     int steps,
-    bool quadraticSampling
+    bool quadraticSampling, out vec3 lowAir
 )
 {
+    lowAir = vec3(0.0);
     // This function NEVER shades the Earth and NEVER creates background stars.
     // Its 'color' input is the scene/sky/Earth color already selected by caller.
     if (steps <= 0) return color;
@@ -864,7 +943,13 @@ vec3 atmosphere(
     return Atomfog(color,
         rayOrigin + dir * startT,
         rayOrigin + dir * endT,
-        steps, quadraticSampling);
+        steps, quadraticSampling, lowAir);
+}
+
+vec3 atmosphere(vec3 origin, vec3 target, vec3 color, float depth, int steps, bool quadratic)
+{
+    vec3 unused;
+    return atmosphere(origin, target, color, depth, steps, quadratic, unused);
 }
 
 // Preserve the original atmosphere API and its uniform sampling behavior.
@@ -935,7 +1020,7 @@ vec3 subAtomfog(vec3 color,   vec3 rayOrigin,
             float rm_t=16;
 float rm_dx=rm_all_l/rm_t;
       float sun_view_cos=clamp(
-        dot(rm_v, normalize(sun_world)),
+        dot(rm_v, sun_world),
         -1.0,
         1.0
     );
@@ -943,13 +1028,13 @@ float rm_dx=rm_all_l/rm_t;
     float sun_m_phase=miePhase(sun_view_cos);
 
     // 与 Atomfog 使用相同的月光开关。
-    bool moonEnabled = sunAngle > 0.5;
+    bool moonEnabled = (MOONLIGHT_BRIGHTNESS != 0) && sunAngle > 0.5;
     float moon_r_phase = 0.0;
     float moon_m_phase = 0.0;
     if (moonEnabled)
     {
         float moon_view_cos=clamp(
-            dot(rm_v, -normalize(sun_world)),
+            dot(rm_v, -sun_world),
             -1.0,
             1.0
         );
@@ -958,19 +1043,17 @@ float rm_dx=rm_all_l/rm_t;
     }
 
     vec3 allcolor=color;
-      vec3 rm_p=rayOrigin+eartht2*rm_v-0.5*rm_v*rm_dx;
-      vec4 backsigema=getOpticalDepth( rm_p+0.5*rm_v*rm_dx,rm_v);
-#ifdef GF_STAR_SCATTERING
-    vec3 starPath = vec3(0.0);
-    vec3 farOzone = getOzoneOpticalDepth(rayOrigin + eartht2 * rm_v, rm_v);
-#endif
+      vec3 halfStep = 0.5 * rm_v * rm_dx;
+      vec3 rm_p=rayOrigin+eartht2*rm_v-halfStep;
+      vec4 backsigema=getOpticalDepth( rm_p+halfStep,rm_v);
+
       vec4 frontsigema=vec4(0);
       for(int i=1;i<rm_t+1;i++)
 {
-    float rm_r=length(rm_p-earth_core_position);
+
    
-          vec3 checkTp=rm_p-0.5*rm_v*rm_dx;
-    frontsigema=getOpticalDepth(checkTp,rm_v);
+          vec3 checkTp=rm_p-halfStep;
+    frontsigema = getOpticalDepth(checkTp, rm_v);
     vec4 rm_p_sigema = frontsigema - backsigema;
     if (any(lessThan(rm_p_sigema, vec4(-1e-4)))) {
         rm_p_sigema = grafunSegmentTau(rm_p, rm_v, rm_dx);
@@ -993,14 +1076,8 @@ float rm_dx=rm_all_l/rm_t;
   vec3 rm_p_T= rm_p_rT*rm_p_mT;
   ocolor*=rm_p_T;
   float m_s=0.7;
-#ifdef GF_STAR_SCATTERING
-    vec3 nearOzone = getOzoneOpticalDepth(checkTp, rm_v);
-    vec3 segmentOzone = max(nearOzone - farOzone, vec3(0.0));
-    starPath = starPath * rm_p_T * exp(-segmentOzone)
-             + gfStarSegment(rm_p, rm_v, i - 1, rm_p_sigema, segmentOzone, m_s);
-    farOzone = nearOzone;
-#endif
-  float visble=sunCanReachPoint(rm_p, sun_world);
+
+  float visble=gfAirSunVisible(rm_p, sun_world);
   float moon_visble=0.0;
   if (moonEnabled)
   {
@@ -1027,9 +1104,6 @@ rm_p-=rm_v*rm_dx;
   backsigema=frontsigema;
 allcolor=ocolor+scatter_color;
 }
-#ifdef GF_STAR_SCATTERING
-allcolor += starPath;
-#endif
+if (rm_all_l > 0.0) allcolor += gfNightRay(rayOrigin + eartht1 * rm_v, rm_v, false);
 return allcolor;
 }
-

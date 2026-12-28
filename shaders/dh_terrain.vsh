@@ -9,7 +9,6 @@ out vec3 normal;
 
 void main()
 {
-    calculateVertexCommon();
     // Iris gl_Vertex includes the LOD model offset and is camera-relative.
     // Apply the same Grafun curvature as native terrain, exactly once.
 

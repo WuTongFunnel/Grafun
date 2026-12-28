@@ -1,7 +1,11 @@
 #version 450 compatibility
+#define GF_FULLSCREEN_JITTER 1
+#define GF_READ_OCEAN_VIEW
+#define GF_READ_GROUND_FOG_VIEW
 #include "/lib/function.glsl"
 #include "/lib/12_cloud.glsl"
 #include "/lib/scene_positions.glsl"
+#include "/lib/16_ground_fog.glsl"
 #if GF_WATER_RENDER_TYPE == 0
 #include "/lib/13_water_surface.glsl"
 #include "/lib/water_fog.glsl"
@@ -18,6 +22,7 @@ layout(location = 0) out vec4 finalcolor;
 
 #ifdef GRAFUN_REFLECTIONS
 #include "/lib/scene_trace.glsl"
+#include "/lib/ssr_demand.glsl"
 
 // Screen-space reflections with optional Hi-Z acceleration
 // Coordinate conventions:
@@ -42,10 +47,22 @@ vec4 grafunSSR(vec3 worldPos, vec3 normal, vec3 reflectionDir, bool waterSurface
     vec3 originWS = worldPos + normal * startBias
                               + reflectionDir * 0.04;
 
-    vec4 hit = gfTraceScene(originWS, reflectionDir, maxDistance, thickness, SSR_MAX_STEPS);
+    vec4 hit = gfTraceScene(originWS, reflectionDir, maxDistance, thickness);
     if (hit.w == 0.0) return vec4(0.0);
     ivec2 px = ivec2(hit.xy * resolution);
-    vec4 source = texelFetch(colortex0, px, 0);
+#if GF_WATER_RENDER_TYPE == 0
+    // Reflection stays in the incident-side hemisphere of the actual
+    // interface, not necessarily above/below a horizontal sea plane.
+    if (waterSurface) {
+        vec3 hitPosition = gfFrontPosition(px);
+        vec3 displacement = hitPosition - worldPos;
+        if (dot(displacement, normal) < -0.03 ||
+            dot(displacement, reflectionDir) <= 0.005 ||
+            (isEyeInWater == 1 && texelFetch(colortex8, px, 0).b > 0.5))
+            return vec4(0.0);
+    }
+#endif
+    vec4 source = vec4(gfSceneHdrFetch(colortex0, px, 0).rgb, texelFetch(colortex9, px, 0).r);
 #if defined(GF_SEPARATE_REFLECTION_FOG)
     if (isEyeInWater == 1 && source.a > 1.5) {
         vec3 receiver = texelFetch(colortex15, px, 0).xyz;
@@ -60,35 +77,35 @@ vec4 grafunSSR(vec3 worldPos, vec3 normal, vec3 reflectionDir, bool waterSurface
     return vec4(source.rgb, 1.0);
 }
 
-void main()
+void gfReflectionMain()
 {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
     // This is a reflection-only target, NOT a copy of the scene color.
     // Background pixels must not leak into the SSR blur.
     finalcolor = vec4(0.0);
 
-    vec4 materialFlags = texture(colortex8, texcoord);
+    vec4 materialFlags = texelFetch(colortex8, pixel, 0);
     float alpha_g = materialFlags.g;
     float alpha_r = materialFlags.r;
     bool isWater = materialFlags.b > 0.5;
-#if GF_WATER_RENDER_TYPE == 1
-    if (isWater) return;
-#endif
+    bool isIce = gfIsIceMaterial(materialFlags);
+    if (!gfReflectionMaterialEligible(materialFlags, wetness)) return;
 
 #ifdef DISTANT_HORIZONS
     if (gfDhFrontSky(texcoord)) return;
 #else
-    if (texture(depthtex0, texcoord).r >= 0.999999) return;
+    if (texelFetch(depthtex0, pixel, 0).r >= 1.0) return;
 #endif
 
-    if (alpha_g > 0.5 && !isWater) return;
-    // Match the translucent material threshold used by composite6.
-    if (!isWater && alpha_r < 0.001 && wetness < 0.01) return;
 
-    vec3 worldPos = gfFrontPosition(ivec2(gl_FragCoord.xy));
 
-    vec3 encodedNormal = texture(colortex5, texcoord).rgb;
+    vec3 worldPos = gfFrontPosition(pixel);
+
+    vec3 encodedNormal;
     if (alpha_r < 0.001 && wetness > 0.01)
-        encodedNormal = texture(colortex2, texcoord).rgb;
+        encodedNormal = texelFetch(colortex2, pixel, 0).rgb;
+    else
+        encodedNormal = texelFetch(colortex5, pixel, 0).rgb;
 
     vec3 worldNormal = normalize((encodedNormal - 0.5) * 2.0);
 
@@ -107,42 +124,22 @@ void main()
     // This is the incident direction expected by reflect().
     if (dot(worldPos, worldPos) <= 1e-10) return;
     vec3 incidentDir = normalize(worldPos);
+    if (isIce && dot(-incidentDir, worldNormal) < 0.0)
+        worldNormal = -worldNormal;
 #if GF_WATER_RENDER_TYPE == 0
     if (isWater)
     {
         // Two-sided surface normal: face the observer, including underwater.
         if (dot(-incidentDir, worldNormal) < 0.0) worldNormal = -worldNormal;
-        vec3 surfaceNormal = worldNormal;
+        // Do not force the reflection above the original global water plane:
+        // the perturbed local normal defines the optical hemisphere.
         worldNormal = grafunWaterNormal(worldNormal, worldPos);
-        if (isEyeInWater == 0)
-        {
-#ifdef Realtime_Sky
-            vec3 localUp = pcore;
-#else
-            vec3 localUp = vec3(0.0, 1.0, 0.0);
-#endif
-            if (dot(surfaceNormal, localUp) > 0.35)
-            {
-                // N = normalize(G + q*S). Keep reflect(I,N) above G by
-                // limiting only slopes that turn the ray toward the water.
-                float mu = max(dot(-incidentDir, surfaceNormal), 0.0);
-                vec3 slope = worldNormal / max(dot(worldNormal, surfaceNormal), 1e-5)
-                           - surfaceNormal;
-                float risk = max(2.0 * dot(incidentDir, slope)
-                               + mu * dot(slope, slope), 0.0);
-                float limit = 0.95 * mu;
-                float q = limit * inversesqrt(max(limit * limit + risk * risk, 1e-12));
-                worldNormal = normalize(surfaceNormal + q * slope);
-            }
-        }
     }
 #endif
     vec3 reflectDir = normalize(reflect(incidentDir, worldNormal));
 
     vec4 ssr = vec4(0.0);
-#ifdef GF_WATER_SKY_ONLY
-    if (!isWater)
-#endif
+    if (gfMaterialUsesSSR(materialFlags))
         ssr = grafunSSR(worldPos, worldNormal, reflectDir, isWater);
     bool traceVoxelReflection = false;
 #if defined(GF_VOXEL_RT) && defined(GRAFUN_REFLECTIONS)
@@ -169,7 +166,7 @@ void main()
     {
         reflectColor = gfDeepWaterFallback(worldPos, reflectDir);
 #if defined(DEBUG_WATER_SSR_FALLBACK) && !defined(GF_WATER_SKY_ONLY)
-        reflectColor = vec3(1000.0, 0.0, 0.0);
+        reflectColor = vec3(sunk, 0.0, 0.0);
 #endif
     }
     else
@@ -177,66 +174,77 @@ void main()
     if (ssr.a < 0.5)
     {
         vec3 reflectedOrigin = gfAirSamplePosition(worldPos + worldNormal * 0.02);
-        // Test the curved horizon from the surface, including at high altitude.
-        bool hitsGround = dot(reflectDir, reflectedOrigin - earth_core_position) < 0.0
-                       && intersectGround(reflectedOrigin, reflectDir).y > 0.0;
+        // A ray into the lower hemisphere can hit the spherical Earth or
+        // virtual ocean. The existing earth() renderer reads gfOceanView
+        // for ocean pixels; never replace a planet hit with black.
+        float groundDistance = gfEarthSurfaceDistance(reflectedOrigin, reflectDir);
+        bool hitsGround = groundDistance >= 0.0;
+        vec3 groundPoint = reflectedOrigin + reflectDir * max(groundDistance, 0.0);
+
+        vec3 solarRay = reflectDir;
+#ifdef GF_DUAL_WATER_SHADOW
+        if (!isWater && isEyeInWater == 1 && sun_world.y > 0.0) {
+            GfWaterRay water;
+            if (gfWaterRayAt(worldPos, gfPointReceiver(), gfWaterActiveLightDirection(), water)) {
+                solarRay = gfFlatWaterAirRay(reflectDir);
+            }
+        }
+#endif
+        vec3 skyBase;
         if (hitsGround)
+            skyBase = earth(groundPoint, reflectDir);
+        else
+            skyBase = gfSkyBackgroundDisc(
+                reflectDir, vec2(0.0), 1.0, 0.0, gfInsideSunDisc(solarRay)
+            ).rgb;
+
+        vec3 fogT = vec3(1.0), fogS = vec3(0.0);
+        if (!hitsGround || groundDistance > 1e-4)
+            gfSkyFogTransport(reflectedOrigin, reflectDir, fogT, fogS);
+        // Match the main sky's atmospheric transport, choosing finite
+        // planet distance or infinite sky in the same reflected direction.
+#ifdef Realtime_SkyReflection
+        if (!traceVoxelReflection)
         {
-            reflectColor = vec3(0.0);
-#ifdef DEBUG_WATER_SSR_FALLBACK
-            if (isWater) reflectColor = vec3(1000.0, 0.0, 0.0);
+            vec2 atmosphereHit = intersectEarth(reflectDir, reflectedOrigin);
+            float startT = max(atmosphereHit.x, 0.0);
+            float endT = hitsGround ? min(atmosphereHit.y, groundDistance) : atmosphereHit.y;
+            reflectColor = skyBase;
+            vec3 lowAir = vec3(0.0);
+            if (endT > startT + 1e-4)
+                reflectColor = Atomfog(skyBase, reflectedOrigin + reflectDir * startT,
+                                       reflectedOrigin + reflectDir * endT, 8, false, lowAir);
+#ifdef AIRGLOW
+            if (!hitsGround) reflectColor += airglow(reflectedOrigin, reflectDir);
 #endif
         }
         else
+#endif
         {
-            // Screen-space miss: reflect the REAL sky, not black. Keep the
-            // 8-step atmospheric reflection separate from direct-view atmosphere.
-            // On a submerged reflector an off-screen sun must cross the
-            // interface too. A zero exit ray (TIR) gives no solar disc or glint.
-            vec3 solarRay = reflectDir;
-#ifdef GF_DUAL_WATER_SHADOW
-            if (!isWater && isEyeInWater == 1 && sun_world.y > 0.0) {
-                GfWaterRay water;
-                if (gfWaterRayAt(worldPos, gfPointReceiver(), gfWaterActiveLightDirection(), water)) {
-                    solarRay = gfFlatWaterAirRay(reflectDir);
-                }
-            }
-#endif
-            vec3 skyBase = gfSkyBackgroundDisc(
-                reflectDir, vec2(0.0), 1.0, 0.0, gfInsideSunDisc(solarRay)
-            ).rgb;
-#ifdef Realtime_SkyReflection
-            // Only non-voxel reflection paths integrate from the surface.
-            if (!traceVoxelReflection)
-            {
-                vec2 atmosphereHit = intersectEarth(reflectDir, reflectedOrigin);
+            if (hitsGround && groundDistance <= 1e-4) {
                 reflectColor = skyBase;
-                if (atmosphereHit.y > 0.0)
-                {
-                    vec3 atmosphereStart = reflectedOrigin
-                        + reflectDir * max(atmosphereHit.x, 0.0);
-                    vec3 atmosphereEnd = reflectedOrigin + reflectDir * atmosphereHit.y;
-                    reflectColor = Atomfog(skyBase, atmosphereStart, atmosphereEnd, 8);
+            } else {
+                vec3 backgroundT = onlyafterT(reflectedOrigin, reflectDir);
+                if (hitsGround) {
+                    vec3 surfaceT = onlyafterT(groundPoint, reflectDir);
+                    backgroundT = clamp(backgroundT / max(surfaceT, vec3(1e-12)),
+                                        vec3(0.0), vec3(1.0));
                 }
-#ifdef AIRGLOW
-                reflectColor += airglow(reflectedOrigin, reflectDir);
-#endif
+                reflectColor = gfSampleSkyViewScatteringClass(reflectDir, -1, vec3(1.0)) + skyBase * backgroundT;
             }
-            else
-#endif
-            {
-                reflectColor = gfSampleSkyViewScattering(reflectDir)
-                             + skyBase * onlyafterT(vec3(0.0), reflectDir);
-            }
-            // Compact specular sun/moon glints when SSR cannot hit the disc.
-            float solarGlint = pow(max(dot(solarRay, normalize(sun_world)), 0.0), 768.0);
+        }
+        // Do not add a direct celestial disc/glint behind the opaque planet.
+        if (!hitsGround) {
+            float solarGlint = pow(max(dot(solarRay, sun_world), 0.0), 768.0);
             reflectColor += 0.015 * light_color * solarGlint;
-            if (sunAngle > 0.5)
-            {
-                float lunarGlint = pow(max(dot(reflectDir, normalize(-sun_world)), 0.0), 1024.0);
+            if (sunAngle > 0.5) {
+                float lunarGlint = pow(max(dot(reflectDir, -sun_world), 0.0), 1024.0);
                 reflectColor += 0.03 * moon_color * lunarGlint;
             }
-            reflectColor = gfCloudSky(reflectedOrigin, reflectDir, reflectColor, true);
+        }
+        if (!hitsGround || groundDistance > 1e-4) {
+            reflectColor = gfCloudSky(reflectedOrigin, reflectDir, reflectColor, true) * fogT;
+            reflectColor += fogS;
         }
     }
 
@@ -252,13 +260,25 @@ void main()
         gfInsideSunDisc(gfFlatWaterAirRay(incidentDir)))
         cosTheta = incidentDir.y;
 #endif
-    float fresnel = pow(1.0 - cosTheta, 5.0);
+    float oneMinusCos = 1.0 - cosTheta;
+    float fresnelSquared = oneMinusCos * oneMinusCos;
+    float fresnel = fresnelSquared * fresnelSquared * oneMinusCos;
 #if GF_WATER_RENDER_TYPE == 0
     if (isWater) fresnel = grafunWaterFresnel(cosTheta);
 #endif
-    // Premultiplied reflection RGB; alpha stores water's F for compositing.
+    if (isIce) {
+        // Artistic full reflection; neutral transmission remains independent.
+        finalcolor = vec4(reflectColor, 0.0);
+        return;
+    }
+    // Premultiplied reflection RGB; clear dielectrics store F in alpha.
     finalcolor = vec4(fresnel * reflectColor, isWater ? fresnel : 0.0);
 }
 #else
-void main() { finalcolor = vec4(0.0); }
+void gfReflectionMain() { finalcolor = vec4(0.0); }
 #endif
+
+void main() {
+    gfReflectionMain();
+    finalcolor.rgb = gfHdrEncode(finalcolor.rgb);
+}

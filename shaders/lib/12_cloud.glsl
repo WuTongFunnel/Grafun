@@ -1,49 +1,5 @@
 #ifdef GF_CLOUDS
-// Distances are in camera-relative world units, density in inverse metres.
-const float gfCloudLow = MC_r + float(GF_CLOUD_BASE)/earth_factor;
-const float gfCloudHigh = gfCloudLow + float(GF_CLOUD_DEPTH)/earth_factor;
-
-vec2 gfCloudRoots(vec3 origin, vec3 dir, float radius) {
-    vec3 p = origin-earth_core_position;
-    float b = dot(p,dir);
-    float r = length(p);
-    float d = b*b-(r-radius)*(r+radius);
-    if (d<0.0) return vec2(-1.0);
-    return -b+vec2(-1.0,1.0)*sqrt(d);
-}
-
-float gfCloudNoise(vec3 p) {
-    return textureLod(cloudNoiseTex,fract(p),0.0).r;
-}
-
-float gfCloudFBM(vec3 q, bool coarse) {
-    float amplitude = 1.0;
-    float sum = 0.0, weight = 0.0;
-    for (int i=0; i<GF_CLOUD_FBM_OCTAVES; ++i) {
-        // Use the same low frequencies for the cheaper self-shadow march.
-        if (coarse && i>=3) break;
-        sum += amplitude * gfCloudNoise(q);
-        weight += amplitude;
-        q = q*2.0 + vec3(0.37,0.19,0.53);
-        amplitude *= GF_CLOUD_FBM_GAIN;
-    }
-    return sum / weight;
-}
-
-float gfCloudField(vec3 p, float h, bool coarse) {
-    if (h<=0.0 || h>=1.0) return 0.0;
-    vec3 wind = vec3(0.8,0.0,-0.6)*float(GF_CLOUD_WIND)*frameTimeCounter;
-    vec3 q = ((p+gfAtmosphereCameraPosition())*earth_factor-wind)/12500.0;
-    float shape = gfCloudFBM(q,coarse);
-    float edge = 0.15*(1.0-smoothstep(0.0,0.18,h))+0.20*h*h;
-    float field = shape-0.48+0.50*(GF_CLOUD_COVER-0.5)-edge;
-    return smoothstep(-0.06,0.12,field)*smoothstep(0.0,0.10,h)
-        *(1.0-smoothstep(0.70,1.0,h))*GF_CLOUD_DENSITY*0.003;
-}
-
-float gfCloudHeight(vec3 p) {
-    return (length(p-earth_core_position)-gfCloudLow)/(gfCloudHigh-gfCloudLow);
-}
+#include "/lib/cloud_field.glsl"
 
 float gfCloudLight(vec3 p, vec3 dir, int steps) {
     float end = min(gfCloudRoots(p,dir,gfCloudHigh).y,12000.0/earth_factor);
@@ -65,30 +21,25 @@ void gfCloudSegment(inout vec3 color, vec3 origin, vec3 dir, float a, float b, b
     int steps=cheap ? GF_CLOUD_STEPS/2 : GF_CLOUD_STEPS;
     float ds=(b-a)/float(steps);
     vec3 mid=origin+dir*(0.5*(a+b));
-    vec3 sun=normalize(sun_world);
+    vec3 sun=sun_world;
     bool night=dot(normalize(mid-earth_core_position),sun)<-0.04;
     vec3 L=night ? -sun : sun;
     vec3 direct=(night ? moon_color : light_color)*onlyafterT(mid,L)*sunCanReachPoint(mid,L);
     float mu=clamp(dot(dir,L),-1.0,1.0);
     const float g=0.65;
-    float phase=(0.35+0.65*(1.0-g*g)/pow(1.0+g*g-2.0*g*mu,1.5))/(4.0*PI);
-#if defined(Realtime_Skylight) || defined(GF_VOXEL_RT)
-    vec3 zenith=normalize(mid-earth_core_position);
-#if defined(SKY_VIEW_LUT) || defined(GF_VOXEL_RT)
-    vec3 ambient=gfSampleSkyViewScattering(zenith) + gfTransmittedStars(mid, zenith);
-#else
-    vec3 ambient=atmosphere(vec3(0.0),zenith,vec3(0.0),1.0,8) + gfTransmittedStars(mid, zenith);
-#endif
-#else
-    vec3 ambient=texelFetch(colortex14,ivec2(0,0),0).rgb/PI;
-#endif
+    float phaseBase=1.0+g*g-2.0*g*mu;
+    float phase=(0.35+0.65*(1.0-g*g)/(phaseBase*sqrt(phaseBase)))/(4.0*PI);
     vec3 sum=vec3(0.0);
     float T=1.0;
     for(int i=0;i<steps;++i) {
         vec3 p=origin+dir*(a+(float(i)+0.5)*ds);
-        float h=gfCloudHeight(p);
+        vec3 radial=p-earth_core_position;
+        float radius=length(radial);
+        float h=(radius-gfCloudLow)/(gfCloudHigh-gfCloudLow);
         float sigma=gfCloudField(p,h,false);
         if(sigma<=0.0) continue;
+        // Diffuse sky only. Approximate incident radiance by E / pi.
+        vec3 ambient=gfSkyIrradiance(dot(radial/radius,sun),radius)/PI;
         float lit=gfCloudLight(p,L,cheap ? 2 : GF_CLOUD_LIGHT_STEPS);
         vec3 source=ambient*mix(0.32,1.0,h)+direct*(phase*lit+0.025*sqrt(lit));
         float tr=exp(-sigma*ds*earth_factor);

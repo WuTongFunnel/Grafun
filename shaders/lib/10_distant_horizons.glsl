@@ -16,6 +16,14 @@ vec3 gfDhViewPosition(vec2 uv, float depth)
     return p.xyz / p.w;
 }
 
+// Depth-only callers need just the Z/W row of the inverse projection.
+float gfDhViewZ(vec2 uv, float depth)
+{
+    float ndcZ = depth * 2.0 - 1.0;
+    float w = dhProjectionInverse[2][3] * ndcZ + dhProjectionInverse[3][3];
+    return (dhProjectionInverse[2][2] * ndcZ + dhProjectionInverse[3][2]) / w;
+}
+
 vec3 gfDhPlayerPosition(vec2 uv, float depth)
 {
     return (gbufferModelViewInverse * vec4(gfDhViewPosition(uv, depth), 1.0)).xyz;
@@ -23,8 +31,9 @@ vec3 gfDhPlayerPosition(vec2 uv, float depth)
 
 float gfNativeViewZ(vec2 uv, float depth)
 {
-    vec4 p = gbufferProjectionInverse * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-    return p.z / p.w;
+    float ndcZ = depth * 2.0 - 1.0;
+    float w = gbufferProjectionInverse[2][3] * ndcZ + gbufferProjectionInverse[3][3];
+    return (gbufferProjectionInverse[2][2] * ndcZ + gbufferProjectionInverse[3][2]) / w;
 }
 
 bool gfDhOpaqueAt(vec2 uv)
@@ -34,19 +43,26 @@ bool gfDhOpaqueAt(vec2 uv)
         && textureLod(dhDepthTex1, uv, 0.0).r < 1.0;
 }
 
-bool gfDhFrontAt(vec2 uv)
+// Resolve only the visible depth for screen-space ray queries.
+float gfDhFrontDepthAt(ivec2 pixel, out bool distant)
 {
-    float native0 = textureLod(depthtex0, uv, 0.0).r;
-    float native1 = textureLod(depthtex1, uv, 0.0).r;
-    float distant0 = textureLod(dhDepthTex0, uv, 0.0).r;
-    // Native translucents render AFTER DH water and own the front metadata.
-    if (native0 != native1 || distant0 == 1.0) return false;
-    if (native0 == 1.0) return true;
-    float distant1 = textureLod(dhDepthTex1, uv, 0.0).r;
-    if (distant0 == distant1) return false;
-    // A DH translucent can be in front of native opaque geometry. Larger
-    // (less negative) view-space Z means closer, regardless of projection.
-    return gfDhViewPosition(uv, distant0).z > gfNativeViewZ(uv, native0);
+    float native0 = texelFetch(depthtex0, pixel, 0).r;
+    float native1 = texelFetch(depthtex1, pixel, 0).r;
+    distant = false;
+    if (native0 != native1) return native0;
+    float distant0 = texelFetch(dhDepthTex0, pixel, 0).r;
+    if (distant0 == 1.0) return native0;
+    if (native0 == 1.0) {
+        distant = true;
+        return distant0;
+    }
+    float distant1 = texelFetch(dhDepthTex1, pixel, 0).r;
+    if (distant0 == distant1) {
+        distant = false;
+        return native0;
+    }
+    distant = gfDhViewZ(vec2(0.0), distant0) > gfNativeViewZ(vec2(0.0), native0);
+    return distant ? distant0 : native0;
 }
 
 bool gfDhOpaqueSky(vec2 uv)
@@ -61,26 +77,16 @@ bool gfDhFrontSky(vec2 uv)
         && textureLod(dhDepthTex0, uv, 0.0).r == 1.0;
 }
 
-bool gfDhHasTranslucent(vec2 uv)
+// DH receivers may lie beyond the native camera radius and still project
+// inside the shared shadow map. Decide from projected coordinates, not radial
+// camera distance, so distant LOD terrain can receive native/DH caster shadows.
+vec3 gfDhReceiveShadow(vec4 clip, GfShadowReceiver receiver)
 {
-    float native0 = textureLod(depthtex0, uv, 0.0).r;
-    float native1 = textureLod(depthtex1, uv, 0.0).r;
-    if (native0 != native1) return true;
-    if (!gfDhFrontAt(uv)) return false;
-    return native1 < 1.0
-        || textureLod(dhDepthTex0, uv, 0.0).r != textureLod(dhDepthTex1, uv, 0.0).r;
-}
-
-// Preserve the native shadow map. Distant receivers must not sample its
-// clamped border beyond the existing shadow range.
-vec3 gfDhReceiveShadow(vec4 clip, vec3 playerPos, GfShadowReceiver receiver)
-{
-    float distanceXZ = length(playerPos.xz);
-    if (distanceXZ >= shadowDistance || clip.w <= 1e-7) return vec3(1.0);
+    if (clip.w <= 1e-7) return vec3(1.0);
     vec3 ndc = distortShadowClipPos(clip.xyz) / clip.w;
     if (any(greaterThanEqual(abs(ndc), vec3(0.98)))) return vec3(1.0);
-    vec3 shadow = gfReceiverShadow(clip, receiver, true);
-    return mix(shadow, vec3(1.0), smoothstep(shadowDistance * 0.8, shadowDistance, distanceXZ));
+    vec3 shadow = gfReceiverShadow(clip, receiver);
+    return shadow;
 }
 
 // Additional lens occlusion from visible DH mountains. Existing native

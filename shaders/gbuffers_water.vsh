@@ -13,9 +13,10 @@ out vec4 glcolor;
 out vec3 normal;
 attribute vec4 mc_Entity;
 flat out float isWater;
+flat out float gfIceTag;
 void main() {
-    calculateVertexCommon();
  isWater = mc_Entity.y == 1.0 ? 1.0 : 0.0;
+ gfIceTag = int(mc_Entity.x + 0.5) == 10003 ? 1.0 : 0.0;
 	vec4 p= gl_Vertex;
 #if GF_WATER_RENDER_TYPE == 0 && defined(GF_WATER_HEIGHT_OFFSET)
     if (isWater > 0.5) p.y += gfWaterHeight(p.xyz);

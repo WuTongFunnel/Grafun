@@ -5,7 +5,13 @@ layout(local_size_x = 16, local_size_y = 16) in;
 #include "/lib/water_shadow_layers.glsl"
 #endif
 #ifdef GF_DUAL_WATER_SHADOW
+#if shadowMapResolution == 512
+// At the smallest supported shadow size, 32x32 groups cover the atlas
+// exactly and avoid launching three quarters of idle invocations.
+const ivec3 workGroups = ivec3(32, 32, 1);
+#else
 const ivec3 workGroups = ivec3(64, 64, 1);
+#endif
 #else
 const ivec3 workGroups = ivec3(1, 1, 1);
 #endif

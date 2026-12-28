@@ -8,7 +8,6 @@ in vec4 glcolor;
 in vec3 normal;
 flat in float isWater;
 
-uniform float far;
 
 #ifdef TAA
 /* RENDERTARGETS: 3,4,5,8,6 */

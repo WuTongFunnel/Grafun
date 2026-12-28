@@ -13,10 +13,10 @@ vec3 gfVoxelDiffuse(vec3 surface, vec3 normal, bool traceLocal)
     vec3 u = normalize(cross(axis, n)), v = cross(n, u);
 
 
-    // Stratified radius and golden-angle azimuth. Freeze the pattern without TAA.
+    // Stratified radius and golden-angle azimuth. The pixel seed is always used.
     float seed = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
     vec2 shift = vec2(seed, fract(17.0 * seed));
-#ifdef TAA
+#ifdef GF_VOXEL_FRAME_PHASE
     shift = fract(shift + float(frameCounter & 63) * vec2(47.0, 27.0) / 64.0);
 #endif
     vec3 sum = vec3(0.0);
@@ -39,3 +39,5 @@ vec3 gfVoxelDiffuse(vec3 surface, vec3 normal, bool traceLocal)
     }
     return sum * (PI * invCount);
 }
+
+

@@ -2,16 +2,12 @@
 #define GRAFUN_SKYVIEW_SCATTERING_ONLY_GLSL
 
 // Hillaire 2020 Sky-View LUT parameterization (scattering and low-altitude airglow).
-// X: one solar half-plane, or two independently lit halves for the star field.
+// X: mirror one half-plane for uniform illumination.
 // Y: quadratic angular mapping on each side of the geometric ground horizon.
 //    Half the texels represent directions above the horizon, half below.
 // Match the paired allocations in shaders.properties.
 const int GF_SKY_SIDE_WIDTH = 200;
-#ifdef GF_STAR_SCATTERING
-const ivec2 GF_SKYVIEW_SIZE = ivec2(2 * GF_SKY_SIDE_WIDTH, 100);
-#else
 const ivec2 GF_SKYVIEW_SIZE = ivec2(GF_SKY_SIDE_WIDTH, 100);
-#endif
 const ivec2 GF_OCEAN_SIZE = ivec2(GF_SKYVIEW_SIZE.x, GF_SKYVIEW_SIZE.y / 2);
 
 // Deferred1 reads colortex13 (previous frame main) and writes to its alt
@@ -21,38 +17,67 @@ const ivec2 GF_OCEAN_SIZE = ivec2(GF_SKYVIEW_SIZE.x, GF_SKYVIEW_SIZE.y / 2);
 //                    3=camera altitude, 4=moon integration state.
 #ifdef AIRGLOW
 const float gfSkyBaseSignature = 2036.0;
-// Camera altitude in world units, independent of emission layer heights.
-float gfDirectAirglowWeight(float altitude)
+// Distinguish calibrated airglow from a cached legacy brightness at the same slider value.
+#ifdef GF_AIRGLOW_SCATTERING
+const float gfAirglowCacheSetting = 1024.0 + float(AIRGLOW_BRIGHTNESS);
+#else
+const float gfAirglowCacheSetting = 1536.0 + float(AIRGLOW_BRIGHTNESS);
+#endif
+// Metadata slot must not overlap Earth rotation state (14..26).
+const int GF_AIRGLOW_CACHE_X = 27;
+// The green oxygen emission shell starts at 80 km (red at 145 km).
+// Below the first shell use the cached contribution; at the shell switch directly.
+bool gfUseDirectAirglow(float altitude)
 {
-    return smoothstep(95000.0, 105000.0, altitude * earth_factor);
+    return altitude * earth_factor >= 80000.0;
 }
 #else
 const float gfSkyBaseSignature = 2035.0;
 #endif
-#ifdef GF_STAR_SCATTERING
-#ifdef GF_STAR_MULTISCATTERING
-const float GF_SKYVIEW_CACHE_SIGNATURE = gfSkyBaseSignature + 12.0;
+const float gfStarSignature = gfSkyBaseSignature + 15.0;
+// Separate metadata after the Earth and airglow slots.
+const int GF_SKY_SCENE_SCALE_X = 28;
+const int GF_SKY_FOG_REFRESH_FRAME_X = 29;
+const int GF_SKY_FOG_DENSITY_X = 30;
+
+// Local solar elevation alone determines density, identical at dawn and dusk.
+float gfGroundFogSolarDensity(float mu)
+{
+    const float day = 1.0 / (1.0 + exp(8.0 * (1.0 - 0.145)));
+    const float night = 1.0 / (1.0 + exp(8.0 * (-1.0 - 0.145)));
+    float weight = 1.0 / (1.0 + exp(8.0 * (mu - 0.145)));
+    return mix(0.166, 1.0, clamp((weight - day) / (night - day), 0.0, 1.0));
+}
+#ifdef GF_GROUND_FOG_LUT
+#if GF_GROUND_FOG_ENABLED != 0
+const float gfGroundFogCacheSignature =
+    1200.0 + float(int(GF_LOCAL_FOG_DENSITY * 100.0 + 0.5));
 #else
-const float GF_SKYVIEW_CACHE_SIGNATURE = gfSkyBaseSignature + 10.0;
+const float gfGroundFogCacheSignature = 1099.0;
 #endif
 #else
-const float GF_SKYVIEW_CACHE_SIGNATURE = gfSkyBaseSignature;
+const float gfGroundFogCacheSignature = 0.0;
 #endif
+#if GF_GROUND_FOG_ENABLED != 0
+// The ocean LUT includes local-fog radiance even when the separate fog LUT is off.
+const float gfGroundFogPhaseCacheSignature =
+    32768.0 * (1.0 + float(int(GF_LOCAL_FOG_G * 100.0 + 0.5)));
+#else
+const float gfGroundFogPhaseCacheSignature = 0.0;
+#endif
+const float GF_SKYVIEW_CACHE_SIGNATURE = gfStarSignature + 9.0
+                                       + gfGroundFogCacheSignature
+                                       + gfGroundFogPhaseCacheSignature;
 
 // q = cos(phi) / (1 + abs(sin(phi))). Uniform q resolves both the
 // solar and anti-solar lobes without a large last step near the moon.
-// Folded U runs from sun to anti-sun. Full U runs from -pi to +pi.
+// Folded U runs from sun to anti-sun.
 vec2 gfSkyAzimuth(float u)
 {
-#ifdef GF_STAR_SCATTERING
-    float t = abs(2.0*u - 1.0);
-    float side = u < 0.5 ? -1.0 : 1.0;
-#else
     float t = u;
-    float side = 1.0;
-#endif
+
     float q = 1.0 - 2.0*t;
-    return vec2(2.0*q, side*(1.0 - q*q)) / (1.0 + q*q);
+    return vec2(2.0*q, 1.0 - q*q) / (1.0 + q*q);
 }
 
 float gfSkyAzimuthU(vec2 horizontal, float radius)
@@ -61,38 +86,22 @@ float gfSkyAzimuthU(vec2 horizontal, float radius)
     // solar meridian at the poles, where azimuth is undefined.
     float q = radius > 1e-8 ? horizontal.x / (radius + abs(horizontal.y)) : 1.0;
     float t = clamp(0.5 - 0.5*q, 0.0, 1.0);
-#ifdef GF_STAR_SCATTERING
-    return 0.5 + (horizontal.y < 0.0 ? -0.5 : 0.5)*t;
-#else
     return t;
-#endif
 }
 const float GF_SKYVIEW_SUN_THRESHOLD = radians(0.10);
 const float GF_SKYVIEW_TWILIGHT_THRESHOLD = radians(0.02);
 const float GF_SKYVIEW_HORIZON_THRESHOLD = radians(0.02);
 
-// Both halves include their endpoints. In full mode columns 199 and 200
-// both point toward the sun and columns 0 and 399 meet at the anti-sun.
-// This keeps exactly the same rays per side when switching modes.
 vec2 gfSkyViewTexelToUnit(ivec2 xy)
 {
-#ifdef GF_STAR_SCATTERING
-    int x = xy.x < GF_SKY_SIDE_WIDTH ? xy.x : xy.x - 1;
-    float u = float(x) / float(GF_SKYVIEW_SIZE.x - 2);
-#else
     float u = float(xy.x) / float(GF_SKYVIEW_SIZE.x - 1);
-#endif
     return vec2(u, float(xy.y) / float(GF_SKYVIEW_SIZE.y - 1));
 }
 
 // Continuous texel position for both hardware and manual bilinear filtering.
 vec2 gfSkyViewTexelPosition(vec2 uv)
 {
-#ifdef GF_STAR_SCATTERING
-    float x = uv.x * float(GF_SKYVIEW_SIZE.x - 2) + step(0.5, uv.x);
-#else
     float x = uv.x * float(GF_SKYVIEW_SIZE.x - 1);
-#endif
     return vec2(x, uv.y * float(GF_SKYVIEW_SIZE.y - 1));
 }
 
@@ -157,7 +166,13 @@ vec3 gfSkyViewUVToDirection(vec2 uv)
 vec2 gfSkyMappedUV(vec3 direction, vec2 limits)
 {
     vec3 up, forward, right;
+#ifdef GF_VIEW_BASIS_INPUT
+    up = gfViewUp;
+    forward = gfViewForward;
+    right = gfViewRight;
+#else
     gfSkyViewBasis(up, forward, right);
+#endif
     vec3 dir = normalize(direction);
     float cosTheta = clamp(dot(dir, up), -1.0, 1.0);
     vec3 horizontal = dir - cosTheta * up;
@@ -182,6 +197,35 @@ vec2 gfSkyMappedUV(vec3 direction, vec2 limits)
     return vec2(u, v);
 }
 
+// Space scattering RGB uses two independent rows at the solid limb.
+// Only the scattering texture uses this mapping; the ocean and ground-fog
+// images retain their original UVs and allocation. Cosine easing adds
+// resolution at BOTH the outer atmosphere tangent and solid planet limb.
+vec2 gfSpaceSkyScatteringBakeUV(ivec2 xy, vec2 originalUV)
+{
+    int halfRows = GF_SKYVIEW_SIZE.y / 2;
+    if (xy.y < halfRows) {
+        float t = 1.0 - float(xy.y) / float(halfRows - 1);
+        float distanceFromLimb = max(sin(0.5 * PI * t), 0.01);
+        return vec2(originalUV.x, 0.5 - 0.5 * distanceFromLimb);
+    }
+    float t = float(xy.y - halfRows) / float(halfRows - 1);
+    return vec2(originalUV.x, 0.5 + 0.5 * max(t, 0.002));
+}
+
+vec2 gfSpaceSkyScatteringTexelPosition(vec2 uv)
+{
+    vec2 pos = gfSkyViewTexelPosition(uv);
+    float halfRows = float(GF_SKYVIEW_SIZE.y / 2);
+    if (uv.y < 0.5) {
+        float t = asin(clamp(1.0 - 2.0 * uv.y, 0.0, 1.0)) * (2.0 / PI);
+        pos.y = (1.0 - t) * (halfRows - 1.0);
+    } else {
+        pos.y = halfRows + (2.0 * uv.y - 1.0) * (halfRows - 1.0);
+    }
+    return pos;
+}
+
 vec2 gfCachedSkyUV(vec3 direction)
 {
     // Reuse the baked horizon below the atmosphere. In space lock the
@@ -194,9 +238,28 @@ vec2 gfCachedSkyUV(vec3 direction)
     return gfSkyMappedUV(direction, limits);
 }
 
+#ifdef GF_READ_GROUND_FOG_VIEW
+layout(rgba32f) uniform readonly image2D gfGroundFogSkyView;
+vec4 gfReadGroundFogSkyView(vec3 direction)
+{
+    vec2 uv = gfCachedSkyUV(direction);
+    if (uv.y < 0.0) return vec4(0.0, 0.0, 0.0, 1.0);
+
+    vec2 pos = clamp(gfSkyViewTexelPosition(uv), vec2(0.0),
+                     vec2(GF_SKYVIEW_SIZE - 1));
+    ivec2 lo = ivec2(pos);
+    ivec2 hi = min(lo + 1, GF_SKYVIEW_SIZE - 1);
+    vec2 f = fract(pos);
+    return mix(mix(imageLoad(gfGroundFogSkyView, lo),
+                   imageLoad(gfGroundFogSkyView, ivec2(hi.x, lo.y)), f.x),
+               mix(imageLoad(gfGroundFogSkyView, ivec2(lo.x, hi.y)),
+                   imageLoad(gfGroundFogSkyView, hi), f.x), f.y);
+}
+#endif
+
 #ifdef GF_READ_OCEAN_VIEW
 layout(rgba32f) uniform readonly image2D gfOceanView;
-vec3 gfReadOceanView(vec3 dir)
+vec4 gfReadOceanView(vec3 dir)
 {
     // V=0.5 lies between sky rows 49 and 50. Clamp the half-texel
     // at the limb instead of stretching the entire lower hemisphere.
@@ -206,14 +269,25 @@ vec3 gfReadOceanView(vec3 dir)
     ivec2 lo = ivec2(pos);
     ivec2 hi = min(lo + 1, GF_OCEAN_SIZE - 1);
     vec2 f = fract(pos);
-    return mix(mix(imageLoad(gfOceanView, lo).rgb, imageLoad(gfOceanView, ivec2(hi.x,lo.y)).rgb, f.x),
-               mix(imageLoad(gfOceanView, ivec2(lo.x,hi.y)).rgb, imageLoad(gfOceanView, hi).rgb, f.x), f.y);
+    return mix(mix(imageLoad(gfOceanView, lo), imageLoad(gfOceanView, ivec2(hi.x,lo.y)), f.x),
+               mix(imageLoad(gfOceanView, ivec2(lo.x,hi.y)), imageLoad(gfOceanView, hi), f.x), f.y);
 }
 #endif
 
 // Sample the scattering baked by deferred1. Explicit LOD is required in
 // divergent ray paths. The alpha channel holds metadata, not radiance.
-vec3 gfSampleSkyViewScattering(vec3 direction)
+#ifdef GF_READ_GROUND_FOG_VIEW
+layout(rgba32f) uniform readonly image2D gfLowAirView;
+vec3 gfReadLowAir(vec2 texel)
+{
+    vec2 pos = clamp(texel, vec2(0.0), vec2(GF_SKYVIEW_SIZE - 1));
+    ivec2 lo = ivec2(pos), hi = min(lo + 1, GF_SKYVIEW_SIZE - 1);
+    vec2 f = fract(pos);
+    return mix(mix(imageLoad(gfLowAirView,lo).rgb, imageLoad(gfLowAirView,ivec2(hi.x,lo.y)).rgb,f.x),
+               mix(imageLoad(gfLowAirView,ivec2(lo.x,hi.y)).rgb, imageLoad(gfLowAirView,hi).rgb,f.x),f.y);
+}
+#endif
+vec3 gfSampleSkyViewScatteringClass(vec3 direction, int groundClass, vec3 fogT)
 {
     vec2 uv = gfCachedSkyUV(direction);
     if (uv.y < 0.0)
@@ -224,14 +298,32 @@ vec3 gfSampleSkyViewScattering(vec3 direction)
         return vec3(0.0);
 #endif
     }
-    vec2 texUV = (gfSkyViewTexelPosition(uv) + 0.5) / vec2(GF_SKYVIEW_SIZE);
+    vec2 texel = gfCameraRadius >= MC_ar
+        ? gfSpaceSkyScatteringTexelPosition(uv)
+        : gfSkyViewTexelPosition(uv);
+    // The precise planet intersection owns classification at the limb.
+    // A rounded 32-bit direction must not select the opposite LUT half.
+    if (gfCameraRadius >= MC_ar && groundClass >= 0) {
+        float split = float(GF_SKYVIEW_SIZE.y / 2);
+        texel.y = groundClass == 1 ? max(texel.y, split)
+                                   : min(texel.y, split - 1.0);
+    }
+    vec2 texUV = (texel + 0.5) / vec2(GF_SKYVIEW_SIZE);
     vec3 radiance = textureLod(colortex13, texUV, 0.0).rgb;
+#ifdef GF_READ_GROUND_FOG_VIEW
+    if (any(lessThan(fogT, vec3(1.0))))
+        radiance -= min(radiance, gfReadLowAir(texel)) * (1.0 - fogT);
+#endif
 #ifdef AIRGLOW
-    float directWeight = gfDirectAirglowWeight(gfCameraRadius - MC_r);
-    if (directWeight > 0.0)
-        radiance += directWeight * airglow(vec3(0.0), direction);
+    if (gfUseDirectAirglow(gfCameraRadius - MC_r))
+        radiance += airglow(vec3(0.0), direction);
 #endif
     return radiance;
+}
+
+vec3 gfSampleSkyViewScattering(vec3 direction)
+{
+    return gfSampleSkyViewScatteringClass(direction, -1, vec3(1.0));
 }
 
 // Keep the original API for code paths that want current-height mapping.

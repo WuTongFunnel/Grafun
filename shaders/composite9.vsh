@@ -4,12 +4,58 @@
 #define GRAFUN_COMPOSITE9
 #include "/lib/09_vertex_common.glsl"
 #include "/lib/function.glsl"
+#ifdef TAA
+uniform mat4 gbufferPreviousProjection;
+uniform mat4 gbufferPreviousModelView;
+uniform vec3 previousCameraPosition;
+uniform mat4 dhPreviousProjection;
+#endif
 
 out vec2 texcoord;
 flat out float gfExposureScale;
+#ifdef TAA
+flat out vec4 gfSavedPreJitterState;
+flat out int gfHistoryAligned;
+bool gfMat4Equal(mat4 a, mat4 b)
+{
+    return all(equal(a[0], b[0])) && all(equal(a[1], b[1]))
+        && all(equal(a[2], b[2])) && all(equal(a[3], b[3]));
+}
+#endif
 
 #ifdef Sun_Bloom
 flat out vec3 gfLensSunlight, gfLensMoonTransfer;
+// The near shadow map cannot see a mountain or canopy beyond its caster radius.
+// Test the actual projected solar disc against current opaque scene depth.
+float gfVisibleSolarDisc()
+{
+    vec3 v=normalize(mat3(gbufferModelView)*sun_world);
+    vec3 tangent=normalize(cross(v,abs(v.y)<0.99?vec3(0.0,1.0,0.0):vec3(1.0,0.0,0.0)));
+    vec3 bitangent=cross(v,tangent);
+    float radius=tan(radians(0.25))*0.8;
+    ivec2 size=textureSize(depthtex1,0);
+    float visible=0.0;
+    for(int i=0;i<9;++i){
+        float a=6.28318530718*float(i-1)/8.0;
+        vec3 r=i==0?v:normalize(v+radius*(cos(a)*tangent+sin(a)*bitangent));
+        vec4 clip=gbufferProjection*vec4(r,0.0);
+        if(clip.w<=1e-6){visible+=1.0;continue;}
+        vec2 uv=0.5+0.5*clip.xy/clip.w;
+#ifdef TAA
+        uv+=0.5*djlitter;
+#endif
+        if(any(lessThan(uv,vec2(0.0)))||any(greaterThanEqual(uv,vec2(1.0)))){
+            visible+=1.0;continue; // off-screen samples retain the existing map result.
+        }
+        ivec2 p=clamp(ivec2(uv*vec2(size)),ivec2(0),size-1);
+        bool sky=texelFetch(depthtex1,p,0).r>=1.0;
+#ifdef DISTANT_HORIZONS
+        sky=sky&&texelFetch(dhDepthTex1,p,0).r>=1.0;
+#endif
+        visible+=float(sky);
+    }
+    return visible/9.0;
+}
 #if GF_WATER_RENDER_TYPE == 0
 #include "/lib/scene_positions.glsl"
 #ifdef GF_DUAL_WATER_SHADOW
@@ -43,7 +89,7 @@ bool gfWaterLensSamples(vec2 sunUv, out vec3 transfer)
             if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, size))) continue;
             vec3 pos = gfFrontPosition(p);
             if (dot(pos, pos) <= 1e-8) continue;
-            float interfaceT = -texelFetch(colortex0, p, 0).a;
+            float interfaceT = -texelFetch(colortex9, p, 0).r;
             if (interfaceT > 0.0) {
                 sum += onlyafterT(pos, sun_world) * interfaceT * gfWaterTransmission(length(pos));
             } else {
@@ -74,7 +120,7 @@ vec3 gfWaterLensFallback(vec3 waterDir)
     if (gfWaterRayAt(vec3(0.0), gfPointReceiver(), gfWaterActiveLightDirection(), ray)) {
         path = ray.path;
         entry = ray.entryPos;
-        visibility = ray.visibility * gfPointShadow(ray.airClip, true);
+        visibility = ray.visibility * gfPointShadow(ray.airClip);
     } else
 #endif
     {
@@ -95,6 +141,23 @@ vec3 gfWaterLensFallback(vec3 waterDir)
 
 void main() {
     calculateVertexCommon();
+#ifdef TAA
+    // Frame-uniform state. Sampling it once per vertex avoids repeating the
+    // same colortex14 fetch in every TAA fragment.
+    gfSavedPreJitterState = texelFetch(colortex14, ivec2(6, 1), 0);
+    // With an identical previous/current camera pose, every 3D point has the
+    // same unjittered projection and the jitter compensation is the identity.
+    // Restrict this fast path to valid history; moving views keep full
+    // reprojection below.
+    bool aligned = gfSavedPreJitterState.a > 0.5 && gfSavedPreJitterState.z == gfHdrHistoryTag
+        && all(equal(cameraPosition, previousCameraPosition))
+        && gfMat4Equal(gbufferModelView, gbufferPreviousModelView)
+        && gfMat4Equal(gbufferProjection, gbufferPreviousProjection);
+#ifdef DISTANT_HORIZONS
+    aligned = aligned && gfMat4Equal(dhProjection, dhPreviousProjection);
+#endif
+    gfHistoryAligned = aligned ? 1 : 0;
+#endif
     gfExposureScale = 0.18 / pow(2.0, gfExposureDivisor - GRAFUN_EXPOSURE_COMPENSATION);
 #ifdef Sun_Bloom
 #ifdef GF_DUAL_WATER_SHADOW
@@ -120,7 +183,7 @@ void main() {
 #endif
     {
         vec3 visibility = sunAngle > 0.5 ? vec3(gfSunVisibilityAtCamera) : gfCameraShadow;
-        transfer = onlyafterT(vec3(0.0), sun_world) * visibility;
+        transfer = onlyafterT(vec3(0.0), sun_world) * visibility * gfVisibleSolarDisc();
     }
     // Integrated direct sunlight, in linear RGB. Exposure is applied in
     // gfApplyComposite10FromTaa after all lens shapes have been combined.

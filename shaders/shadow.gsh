@@ -1,5 +1,10 @@
 #version 450 compatibility
+#include "/lib/shadow_nv_support.glsl"
+#ifdef GF_NV_SHADOW_SUPPORTED
+#extension GL_NV_geometry_shader_passthrough : require
+#endif
 #include "/lib/00_globals.glsl"
+#include "/lib/shadow_passthrough.glsl"
 layout(triangles) in;
 #ifdef GF_DUAL_WATER_SHADOW
 layout(triangle_strip, max_vertices = 6) out;
@@ -14,24 +19,38 @@ flat out vec4 gfSlopeX;
 flat out vec4 gfSlopeY;
 out vec3 gfHistoryCoord;
 flat out vec3 gfHistoryLight;
+#elif defined(GF_USE_NV_SHADOW_PASS)
+layout(passthrough) in gl_PerVertex { vec4 gl_Position; } gl_in[];
+layout(passthrough) in GfCasterData { GF_CASTER_FIELDS } gfCaster[];
 #else
 layout(triangle_strip, max_vertices = 3) out;
 #endif
+#ifndef GF_USE_NV_SHADOW_PASS
 in vec2 gfCasterTex[];
 in vec4 gfCasterColor[];
 flat in float gfCasterWater[];
 in vec2 gfCasterXZ[];
-#if GF_SHADOW_BIAS_TYPE != 0
+#endif
 in vec3 gfCasterClip[];
+in vec3 gfCasterFlatNormal[];
+flat out vec3 gfShadowWaterBaseNormal;
 flat out vec3 gfFacePointClip;
 flat out vec3 gfShadowFaceNormal;
-#endif
+#ifndef GF_USE_NV_SHADOW_PASS
 out vec2 texcoord;
 out vec4 glcolor;
 flat out float isWater;
 out vec2 gfShadowWorldXZ;
+#endif
 
 #ifdef GF_VOXEL_RT
+#ifdef GF_USE_NV_SHADOW_PASS
+#define GF_CAPTURE_UV(i) gfCaster[i].uv
+#define GF_CAPTURE_TINT(i) gfCaster[i].tint
+#else
+#define GF_CAPTURE_UV(i) gfCasterTex[i]
+#define GF_CAPTURE_TINT(i) gfCasterColor[i]
+#endif
 #include "/lib/voxel_capture.glsl"
 #endif
 
@@ -40,13 +59,16 @@ void main()
 #ifdef GF_VOXEL_RT
     gfCaptureVoxelFace();
 #endif
-#if GF_SHADOW_BIAS_TYPE != 0
     // Orthographic projection. Use pre-warp edges in light-view block units.
     mat3 inv = mat3(shadowProjectionInverse);
     vec3 face = cross(inv * (gfCasterClip[1] - gfCasterClip[0]),
                       inv * (gfCasterClip[2] - gfCasterClip[0]));
     face *= inversesqrt(max(dot(face, face), 1e-30));
-#endif
+#ifdef GF_USE_NV_SHADOW_PASS
+    gfFacePointClip = gfCasterClip[0];
+    gfShadowFaceNormal = face;
+    gfShadowWaterBaseNormal = gfCasterFlatNormal[0];
+#else
     // First projection is the original full-size air shadow.
     for (int i = 0; i < 3; ++i) {
         gl_Position = gl_in[i].gl_Position;
@@ -61,10 +83,9 @@ void main()
         gfHistoryCoord = vec3(0.0);
         gfHistoryLight = vec3(0.0);
 #endif
-#if GF_SHADOW_BIAS_TYPE != 0
         gfFacePointClip = gfCasterClip[0];
         gfShadowFaceNormal = face;
-#endif
+        gfShadowWaterBaseNormal = gfCasterFlatNormal[0];
         EmitVertex();
     }
     EndPrimitive();
@@ -104,12 +125,12 @@ void main()
         glcolor = gfCasterColor[i];
         isWater = gfCasterWater[i];
         gfShadowWorldXZ = gfCasterXZ[i];
-#if GF_SHADOW_BIAS_TYPE != 0
         gfFacePointClip = gfCasterClip[0];
         gfShadowFaceNormal = face;
-#endif
+        gfShadowWaterBaseNormal = gfCasterFlatNormal[0];
         EmitVertex();
     }
     EndPrimitive();
+#endif
 #endif
 }

@@ -1,10 +1,21 @@
 #version 450 compatibility
 #include "/lib/00_globals.glsl"
+#define GF_SHADOW_PRESENCE_WRITER
+#include "/lib/shadow_presence.glsl"
 #if GF_WATER_RENDER_TYPE == 0
 #define GRAFUN_WATER_CASTER
 #include "/lib/water_shadow.glsl"
 #endif
+#include "/lib/shadow_passthrough.glsl"
+#ifdef GF_USE_NV_SHADOW_PASS
+in GfCasterData { GF_CASTER_FIELDS } gfCaster;
+#define gfShadowWorldXZ gfCaster.worldXZ
+#define texcoord gfCaster.uv
+#define glcolor gfCaster.tint
+#define isWater gfCaster.water
+#else
 in vec2 gfShadowWorldXZ;
+#endif
 #ifdef GF_DUAL_WATER_SHADOW
 #include "/lib/01_shadows.glsl"
 #include "/lib/water_shadow_space.glsl"
@@ -45,19 +56,18 @@ void gfInsertWaterDepth()
     imageAtomicMin(gfWaterLayers, dst, floatBitsToUint(depth));
 }
 
-// Both projections need casters throughout the selected shadow distance.
-const float shadowDistanceRenderMul = 1.0;
 #endif
 uniform sampler2D gtexture;
 uniform int renderStage;
+#ifndef GF_USE_NV_SHADOW_PASS
 in vec2 texcoord;
 in vec4 glcolor;
 flat in float isWater;
-#if GF_SHADOW_BIAS_TYPE != 0
+#endif
 #include "/lib/shadow_caster_depth.glsl"
 flat in vec3 gfFacePointClip;
 flat in vec3 gfShadowFaceNormal;
-#endif
+flat in vec3 gfShadowWaterBaseNormal;
 #if GF_SHADOW_BIAS_TYPE == 1
 /* RENDERTARGETS: 0,1 */
 layout(location = 1) out vec4 gfNormalColor;
@@ -71,37 +81,51 @@ const vec4 shadowcolor1ClearColor = vec4(0.0, 0.0, 0.0, 0.0);
 layout(location = 0) out vec4 color;
 
 void main() {
+  // Ignore terrain AO in both shadow projections. Preserve entity/translucent opacity.
+  bool terrain = renderStage == MC_RENDER_STAGE_TERRAIN_SOLID ||
+                 renderStage == MC_RENDER_STAGE_TERRAIN_CUTOUT ||
+                 renderStage == MC_RENDER_STAGE_TERRAIN_CUTOUT_MIPPED;
+  float casterAlpha = terrain ? 1.0 : glcolor.a;
 #ifdef GF_DUAL_WATER_SHADOW
   if (gfWaterPass != 0) {
-    if (gfWaterPass == 1 && texture(gtexture, texcoord).a * glcolor.a < 0.1) discard;
+    if (gfWaterPass == 1 && texture(gtexture, texcoord).a * casterAlpha < 0.1) discard;
     gfInsertWaterDepth();
     discard;
   }
 #endif
 
-#if GF_SHADOW_BIAS_TYPE != 0
-  gl_FragDepth = gfShadowCasterDepth(gfFacePointClip, gfShadowFaceNormal);
+  bool water = isWater > 0.5 && renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT;
+  // Reject cutouts before inverse warping and reconstructing plane depth.
+#if GF_WATER_RENDER_TYPE == 0
+  if (!water) {
 #endif
+    color = texture(gtexture, texcoord) * vec4(glcolor.rgb, casterAlpha);
+    if (isWater < -0.5) {
+        // Ice casts no blue tint; preserve the transparent depth layer.
+        color = vec4(1.0);
+    } else if (water ? color.a <= 0.0 : color.a < 0.1) discard;
+#if GF_WATER_RENDER_TYPE == 0
+  }
+#endif
+  gl_FragDepth = gfShadowCasterDepth(gfFacePointClip, gfShadowFaceNormal);
 #if GF_SHADOW_BIAS_TYPE == 1
   // Cutouts that survive discard belong to the opaque depth pass.
   bool transparent = renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT || isWater > 0.5;
   gfNormalColor = transparent ? vec4(0.0) : vec4(gfShadowFaceNormal, 1.0);
 #endif
-  if (isWater > 0.5 && renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT) {
+  if (water) {
 #if GF_WATER_RENDER_TYPE == 0
-    color = gfEncodeWaterShadow(gfShadowWorldXZ);
+    gfMarkShadowCaster(GF_SHADOW_WATER_BIT);
+    color = gfEncodeWaterShadow(gfShadowWorldXZ, gfShadowWaterBaseNormal);
     return;
 #else
-    color = texture(gtexture, texcoord) * glcolor;
-    if (color.a <= 0.0) discard;
+    gfMarkShadowCaster(GF_SHADOW_WATER_BIT);
     color = vec4(mix(vec3(1.0), color.rgb, color.a), 0.5);
     return;
 #endif
   }
 
-  color = texture(gtexture, texcoord) * glcolor;
-  if(color.a < 0.1){
-    discard;
-  }
+  if (isWater <= 0.5 && renderStage == MC_RENDER_STAGE_TERRAIN_TRANSLUCENT)
+    gfMarkShadowCaster(GF_SHADOW_TRANSPARENT_BIT);
   color.a = 0.5; // Values above 0.75 are reserved for water.
 }

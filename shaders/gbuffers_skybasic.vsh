@@ -8,8 +8,15 @@ out vec2 lmcoord;
 out vec2 texcoord;
 out vec4 glcolor;
 out vec3 normal;
+uniform int renderStage;
 void main() {
-    calculateVertexCommon();
+    // The actual sky is generated in composite3. All ordinary vanilla sky
+    // vertices lie outside the clip volume, producing no rasterized fragments.
+    if (renderStage != MC_RENDER_STAGE_RAIN_SNOW) {
+        gl_Position = vec4(2.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
 	vec4 p= gl_Vertex;
 vec4 fp=spherical_mapping(p);
  vec4 viewPos = gbufferModelView * fp;

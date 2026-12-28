@@ -1,0 +1,5 @@
+TEMPORARY DIAGNOSTIC BUILD
+
+Surface Shadow Map receiver queries are bypassed. Shadow map generation remains enabled.
+Water shadow marker/entry queries and surface sun-horizon occlusion queries are also bypassed.
+This build is for A/B diagnosis only, not normal gameplay or release.

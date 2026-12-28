@@ -4,34 +4,16 @@ const ivec3 workGroups = ivec3(1, 1, 1);
 
 #if defined(GF_SKY_FACES) || defined(GF_SKY_CARD)
 layout(local_size_x = GF_SKY_SPHERE_SAMPLES, local_size_y = 1, local_size_z = 1) in;
+#else
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#endif
 #define GF_SKY_COMPUTE
+#define GF_GROUND_FOG_COMPUTE_STAGE
 #include "/lib/function.glsl"
-#include "/lib/ambient_earth.glsl"
+#include "/lib/17_parallel_skylight.glsl"
+#define GF_PRE_OPAQUE_HIZ
+#include "/lib/16_ground_fog.glsl"
 layout(rgba32f) writeonly uniform image2D cimage2;
-
-// The LUT contains scattering only. Add the attenuated ground or stars
-// exactly once. Reverse the ray to evaluate the finite ground segment.
-vec3 gfSkyIncident(vec3 dir)
-{
-
-    vec3 origin = vec3(0.0);
-    float distanceToGround = gfEarthSurfaceDistance(origin, dir);
-    vec3 T;
-    vec3 background;
-    if (distanceToGround >= 0.0) {
-        vec3 n = normalize(dir * distanceToGround - earth_core_position);
-        background = gfAmbientEarth(n);
-        // Stay above the sphere so rounding cannot select its far-side exit.
-        vec3 surface = earth_core_position + n * (MC_r + max(1e-4, MC_r * 2e-7));
-        vec3 cameraT = onlyafterT(origin, -dir);
-        T = distanceToGround == 0.0 ? vec3(1.0)
-            : clamp(onlyafterT(surface, -dir) / max(cameraT, vec3(1e-20)), 0.0, 1.0);
-    } else {
-        T = onlyafterT(origin, dir);
-        background = gfStarRadiance(dir);
-    }
-    return gfSampleSkyViewScattering(dir) + T * background;
-}
 
 const uint lanes = gl_WorkGroupSize.x;
 // Equal solid-angle bands. Mirror across the equator and rotate each
@@ -58,6 +40,7 @@ vec3 gfIrradianceDirection(uint i)
     return vec3(radius * cos(azimuth), y, radius * sin(azimuth));
 #endif
 }
+shared vec3 genericSky[lanes];
 #ifdef GF_SKY_FACES
 shared vec3 faces[6][lanes];
 #endif
@@ -69,8 +52,16 @@ void main()
 {
     calculateVertexCommon();
     uint i = gl_LocalInvocationIndex;
+    vec3 genericSum = vec3(0.0);
+    for (uint j = i; j < uint(GF_GENERIC_SAMPLE_COUNT); j += lanes) {
+        vec3 sampleDir = gfGenericSkyUniformSphereDir(j, uint(GF_GENERIC_SAMPLE_COUNT));
+        genericSum += gfEvaluateEnvironmentRadiance(sampleDir, false);
+    }
+    genericSky[i] = genericSum;
+#if defined(GF_SKY_FACES) || defined(GF_SKY_CARD)
     vec3 dir = gfIrradianceDirection(i);
-    vec3 L = gfSkyIncident(dir);
+    vec3 L = gfEvaluateEnvironmentRadiance(dir, true);
+#endif
 #ifdef GF_SKY_FACES
     for (int axis = 0; axis < 3; ++axis) {
         float cosine = dir.yxz[axis];
@@ -87,6 +78,7 @@ void main()
         // Keep the unpaired middle lane for the next round.
         uint stride = (remaining + 1u) / 2u;
         if (i < remaining / 2u) {
+            genericSky[i] += genericSky[i + stride];
 #ifdef GF_SKY_FACES
             for (int face = 0; face < 6; ++face)
                 faces[face][i] += faces[face][i + stride];
@@ -97,6 +89,9 @@ void main()
         }
         barrier();
     }
+    // Generic sky, six faces and white card occupy slots 0..7.
+    if (i == 0u)
+        imageStore(cimage2, ivec2(0, 0), vec4(genericSky[0] / float(GF_GENERIC_SAMPLE_COUNT), 1.0));
     const float solidAngle = 4.0 * PI / float(lanes);
 #ifdef GF_SKY_FACES
     for (uint f = i; f < 6u; f += lanes)
@@ -107,7 +102,4 @@ void main()
         imageStore(cimage2, ivec2(7, 0), vec4(card[0] * solidAngle, 1.0));
 #endif
 }
-#else
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-void main() {}
-#endif
+

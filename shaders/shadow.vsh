@@ -2,13 +2,21 @@
 #define GRAFUN_VERTEX_STAGE
 #include "/lib/09_vertex_common.glsl"
 #include "/lib/function.glsl"
+#include "/lib/shadow_passthrough.glsl"
+#ifdef GF_USE_NV_SHADOW_PASS
+out GfCasterData { GF_CASTER_FIELDS } gfCaster;
+#define gfCasterTex gfCaster.uv
+#define gfCasterColor gfCaster.tint
+#define gfCasterWater gfCaster.water
+#define gfCasterXZ gfCaster.worldXZ
+#else
 out vec2 gfCasterTex;
 out vec4 gfCasterColor;
 flat out float gfCasterWater;
 out vec2 gfCasterXZ;
-#if GF_SHADOW_BIAS_TYPE != 0
-out vec3 gfCasterClip;
 #endif
+out vec3 gfCasterClip;
+out vec3 gfCasterFlatNormal;
 attribute vec4 mc_Entity;
 #ifdef GF_VOXEL_RT
 out vec3 gfVoxelFlat;
@@ -38,7 +46,7 @@ void gfProjectPreviousWater(vec3 p)
     vec3 activeLight = gfWaterActiveLightDirection();
     vec3 move = cameraPosition - camera;
     if (!(previousLight.y > 0.0) || dot(normalize(previousLight), activeLight) < 0.999 ||
-        any(greaterThanEqual(abs(move), vec3(shadowDistance)))) return;
+        any(greaterThanEqual(abs(move), vec3(max(far, 1.0))))) return;
     vec3 pos = gfBendAt(p + move, camera.y);
     mat3 frame = gfWaterShadowFrame(previousLight);
     gfPreviousLight = frame[2];
@@ -49,22 +57,25 @@ void gfProjectPreviousWater(vec3 p)
 
 void main()
 {
-    calculateVertexCommon();
-    gfCasterWater = mc_Entity.y == 1.0 ? 1.0 : 0.0;
+    gfCasterWater = int(mc_Entity.x + 0.5) == 10003 ? -1.0 : (mc_Entity.y == 1.0 ? 1.0 : 0.0);
     gfCasterTex = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
     gfCasterColor = gl_Color;
+#ifdef IRIS_VULKAN
+    // Recover camera-relative coordinates in view space, before Iris remaps clip Z.
+    vec4 p = shadowModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
+#else
     vec4 p = shadowModelViewInverse * shadowProjectionInverse * ftransform();
+#endif
 #ifdef GF_VOXEL_RT
     gfVoxelFlat = p.xyz;
     vec2 lm = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
     gfVoxelBlockLight = clamp((lm.x * 32.0 - 1.0) / 30.0, 0.0, 1.0);
 #endif
     gfCasterXZ = p.xz + cameraPosition.xz;
+    gfCasterFlatNormal = mat3(shadowModelViewInverse) * (gl_NormalMatrix * gl_Normal);
     vec4 fp = spherical_mapping(p);
     gl_Position = shadowProjection * shadowModelView * fp;
-#if GF_SHADOW_BIAS_TYPE != 0
     gfCasterClip = gl_Position.xyz;
-#endif
     gl_Position.xyz = distortShadowClipPos(gl_Position.xyz);
 #ifdef GF_DUAL_WATER_SHADOW
     // Capture opaque casters and the top of the liquid, never glass or sides.

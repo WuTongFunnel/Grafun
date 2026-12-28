@@ -9,7 +9,6 @@ out vec2 texcoord;
 out vec4 glcolor;
 out vec3 normal;
 void main() {
-    calculateVertexCommon();
     // Iris routes selection lines through basic. Restore the camera-relative
     // position of each endpoint before bending it like the terrain.
     vec4 p = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);

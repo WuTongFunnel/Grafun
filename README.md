@@ -2,7 +2,7 @@
 
 **从湖边起飞，直到看见地球的弧线。**
 
-[下载 Grafun Alpha 0.4.1](https://github.com/WuTongFunnel/Grafun/releases/download/Grafun_Alpha_0.4.1/Grafun_Alpha_0.4.1.zip)　·　[安装方法](#安装)　·　[最新版本](https://github.com/WuTongFunnel/Grafun/releases/latest)　·　[版本历程](https://github.com/WuTongFunnel/Grafun/releases)
+[下载 Grafun Alpha 0.4.3.3](https://github.com/WuTongFunnel/Grafun/releases/download/Grafun_Alpha_0.4.3.3/Grafun_Alpha_0.4.3.3.zip)　·　[安装方法](#安装)　·　[最新版本](https://github.com/WuTongFunnel/Grafun/releases/latest)　·　[版本历程](https://github.com/WuTongFunnel/Grafun/releases)
 
 ![低斜的阳光穿过树冠，在湖岸的雾里投下长长的光束](https://raw.githubusercontent.com/WuTongFunnel/Grafun/041ace0f608d6b3083614c592d5c2e46b3ca9d91/landscapes/vista-1342.png)
 

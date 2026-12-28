@@ -1,11 +1,21 @@
+#include "/lib/screen_shadow.glsl"
 #if defined(GF_WATER_FOG_CAUSTICS) && GF_FOG_CAUSTIC_MODE == 1
 #define GF_VOLUME_REFRACTED_FOCUS
 #endif
 #include "/lib/water_sunlight.glsl"
 #include "/lib/water_waves.glsl"
 
+vec3 gfWaterSkySlot(ivec2 slot)
+{
+#ifdef GF_BUILD_DEEP_FOG
+    return gfCurrentSkySlot(slot);
+#else
+    return texelFetch(colortex14, slot, 0).rgb;
+#endif
+}
+
+// 12 view samples are the measured cost/quality knee once TAA is enabled.
 const int gfWaterViewSteps = 12;
-const int gfWaterSunSteps = 4;
 const float gfWaterPhaseG = 0.56;
 
 // Relative to isotropic scattering. Keep the broad lobe for side views.
@@ -20,9 +30,19 @@ float gfWaterSunPhase(float cosTheta)
 // Change the substep only. The integral still covers the entire segment.
 float gfWaterStepOffset()
 {
-    float p = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+#ifdef GF_WATER_FOG_COMPUTE_STAGE
+    vec2 fogPixel = min(vec2(gl_GlobalInvocationID.xy) * 2.0 + vec2(1.5),
+                        vec2(viewWidth, viewHeight) - 0.5);
+#else
+    vec2 fogPixel = gl_FragCoord.xy;
+#endif
+    float p = fract(52.9829189 * fract(dot(floor(fogPixel), vec2(0.06711056, 0.00583715))));
 #ifdef TAA
-    return fract(p + float(frameCounter % 16) * (7.0 / 16.0));
+    // A 16-frame cycle repeats faster than TAA's ~33-frame history and leaves
+    // a beat pattern. Top 24 bits of the golden-ratio Weyl sequence keep a
+    // non-repeating, high-precision phase for long sessions.
+    uint phaseBits = uint(frameCounter) * 2654435769u;
+    return fract(p + float(phaseBits >> 8u) * (1.0 / 16777216.0));
 #else
     return mix(0.5, p, 0.75);
 #endif
@@ -39,36 +59,26 @@ bool gfFogInMap(vec3 uvz)
     return all(greaterThanEqual(uvz, vec3(0))) && all(lessThan(uvz, vec3(1)));
 }
 
-// Trace back along the refracted solar beam. Shadow depth is measured
-// along the air direction, so test above-water blockers only at the exit.
-vec3 gfMarchWaterSun(vec4 origin, vec4 lightStep, float depth,
-                     float verticalScale, float ct, float jitter, vec3 flatEntry)
+// Standard single-map sunlight beam: test the sample against opaque blockers,
+// then read the transparent water surface from the normal shadow map. The
+// dual-orthographic path does not use this function or any sun-direction march.
+vec3 gfWaterSunBeam(vec3 samplePos, vec4 origin, float depth, float ct, vec3 flatEntry,
+                    bool checked, bool hitEntry, vec4 caster, float path)
 {
-    // Query the actual exit before tracing the underwater part. A tree
-    // above this entry point occludes the entire incoming beam.
-    vec4 exitClip = origin + lightStep * (depth / ct);
-    vec3 exitUV = gfFogShadowUV(exitClip);
-    vec3 beam = gfFogShadow(exitClip);
+    vec3 beam = gfVolumeVisibility(samplePos, origin);
     if (all(equal(beam, vec3(0.0)))) return vec3(0.0);
-    float interfaceT = -1.0;
-    vec4 caster;
-    float entry;
-    if (gfFogInMap(exitUV) && gfWaterShadowMarker(exitUV.xy, caster, entry))
-        interfaceT = gfWaveSunTransmission(gfShadowWaterSlope(caster.rg), flatEntry);
 
+    // Reuse this step's interface test only. A different step has a new ray.
+    if (!checked) hitEntry = gfWaterShadowEntry(origin, caster, path);
+    float waterPath = hitEntry ? path : depth / ct;
+    float interfaceT = -1.0;
+    if (hitEntry)
+        interfaceT = gfShadowWaterInterface(caster, flatEntry);
     if (interfaceT < 0.0)
-        interfaceT = gfWaveSunTransmission(gfBakedSlope(cameraPosition.xz + flatEntry.xz), flatEntry);
-    beam *= interfaceT;
-    float ds = depth / (ct * float(gfWaterSunSteps));
-    vec4 delta = lightStep * ds;
-    vec3 stepT = gfWaterTransmission(ds);
-    for (int j = 0; j < gfWaterSunSteps; ++j) {
-        float t = float(j) + jitter;
-        if (!gfSolidSegmentVisible(origin + delta * t, verticalScale, depth - t * ds * ct))
-            return vec3(0.0);
-        beam *= stepT;
-    }
-    return beam;
+        interfaceT = gfWaveSunTransmission(
+            gfBakedSlope(cameraPosition.xz + flatEntry.xz), flatEntry);
+
+    return beam * interfaceT * gfWaterTransmission(waterPath);
 }
 
 // Positive gap means the ray has crossed the opaque depth behind the water.
@@ -103,9 +113,9 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
     float distanceInWater = length(segment);
     if (distanceInWater <= 1e-5) return background;
 #if GF_GROUND_FOG_ENABLED != 0 || defined(GF_VOXEL_RT)
-    vec3 ambient = texelFetch(colortex14, ivec2(3, 0), 0).rgb;
+    vec3 ambient = gfWaterSkySlot(ivec2(3, 0));
 #elif !defined(Realtime_Skylight)
-    vec3 ambient = texelFetch(colortex14, ivec2(0, 0), 0).rgb / (2.0 * PI);
+    vec3 ambient = gfWaterSkySlot(ivec2(0, 0)) / (2.0 * PI);
 #else
     vec3 ambient = vec3(0.0);
 #endif
@@ -122,8 +132,10 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
     vec3 toSun = gfWaterSunDirection(sun_world);
     float ct = max(dot(up, toSun), 1e-6);
 #else
-    float ct = gfWaterSunCosT(mu);
-    vec3 toSun = gfWaterToSun(up, mu, ct);
+    // The standard shadow map has no refracted-light layer. Keep sunlight on
+    // its air/shadow projection direction so one depth lookup covers the path.
+    vec3 toSun = sun_world;
+    float ct = max(mu, 1e-6);
 #endif
     vec3 viewDir = segment / distanceInWater;
 #ifdef GF_DUAL_WATER_SHADOW
@@ -136,14 +148,13 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
     // The solar cache is not written in this mode.
     vec3 solar = light_color * onlyafterT(gfAirSamplePosition(startPos), sun_world);
 #else
-    vec3 solar = texelFetch(colortex14, ivec2(3, 1), 0).rgb;
+    vec3 solar = gfWaterSkySlot(ivec2(3, 1));
 #endif
     solar *= gfWaterSunPhase(dot(viewDir, toSun)) / (4.0 * PI);
     // An SSR miss has no shadow-map geometry. Use the tangent plane at
     // the reflection point for both entry depth and solar transmission.
     float descent = max(-dot(viewDir, up), 0.0);
     if (deepMiss) solar *= gfWaterInterfaceT(mu);
-    float verticalScale = gfShadowDepthRange() * mu;
     vec4 origin = shadowProjection * (shadowModelView * vec4(startPos, 1.0));
     vec4 delta = shadowProjection * (shadowModelView * vec4(viewDir, 0.0));
     vec4 lightStep = shadowProjection * (shadowModelView * vec4(toSun, 0.0));
@@ -158,8 +169,10 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
 #else
     float offset = gfWaterStepOffset();
 #endif
-    // Spend more samples near the viewer on optically long paths.
-    const float rate = 0.055;
+    // Spend more samples near the viewer. At density 2.0 this is the tested
+    // 0.055 value; scaling with density keeps the quadrature balanced when
+    // the water becomes clearer or denser.
+    float rate = max(0.0275 * GF_WATER_DENSITY, 1e-4);
     vec3 startVS = (gbufferModelView * vec4(startPos, 1.0)).xyz;
     vec3 dirVS = mat3(gbufferModelView) * viewDir;
     float reach = trace ? max(distanceInWater, min(120.0, distanceInWater * 1.6 + 2.0)) : distanceInWater;
@@ -217,10 +230,13 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
             measuredLevel = true;
         }
 #endif
-        if (mu > 0.0 && !measuredLevel) {
-            float path;
-            vec4 marker;
-            if (gfWaterShadowEntry(pos, marker, path)) {
+        bool checked = mu > 0.0 && !measuredLevel;
+        bool hitEntry = false;
+        float path = 0.0;
+        vec4 marker = vec4(0.0);
+        if (checked) {
+            hitEntry = gfWaterShadowEntry(pos, marker, path);
+            if (hitEntry) {
                 surfaceY = y + path * mu;
                 measuredLevel = true;
             }
@@ -236,16 +252,14 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
                 // Extinction over the known path is analytic.
                 beam = vec3(0.0);
                 if (ray.visibility > 0.0) {
-                    beam = gfFogShadow(ray.airClip);
+                    beam = gfVolumeVisibility(ray.entryPos, ray.airClip);
                     beam *= ray.visibility * gfDualInterface(ray) * gfWaterTransmission(ray.path);
                 }
-            } else
+            } else beam = vec3(0.0);
+#else
+            vec3 flatEntry = spherical_unmapping(samplePos + toSun * (depth / ct));
+            beam = gfWaterSunBeam(samplePos, pos, depth, ct, flatEntry, checked, hitEntry, marker, path);
 #endif
-            {
-                float sunJitter = fract(offset + float(i) * 0.618034);
-                vec3 flatEntry = spherical_unmapping(samplePos + toSun * (depth / ct));
-                beam = gfMarchWaterSun(pos, lightStep, depth, verticalScale, ct, sunJitter, flatEntry);
-            }
 #ifdef GF_WATER_FOG_CAUSTICS
             // Keep shadow jitter, but sample caustics at a stable interval midpoint.
             if (any(greaterThan(beam, vec3(0.0)))) {
@@ -255,10 +269,10 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
                 vec3 q = gfFogShadowUV(origin + midT * delta + lightStep * (midDepth / ct));
                 vec4 caster;
                 float entry;
-                if (gfFogInMap(q) && gfWaterShadowMarker(q.xy, caster, entry)) {
+                if (gfFogInMap(q) && gfWaterShadowMarker(q.xy, caster, entry) && gfShadowWaterHasWaves(caster)) {
 #ifdef GF_VOLUME_REFRACTED_FOCUS
                     vec3 anchor = spherical_unmapping(midPos + toSun * (midDepth / ct));
-                    beam *= gfCausticChannels(anchor, up, midDepth, false).x;
+                    beam *= gfCausticChannels(anchor, up, midDepth, gfShadowWaterBaseSlope(caster), false).x;
 #else
                     float code = caster.b * 255.0;
                     beam *= code / (256.0 - code);
@@ -272,7 +286,7 @@ vec3 gfMarchWaterView(vec3 background, vec3 startPos, vec3 endPos, bool hasSurfa
         fog += (T - nextT) * incoming;
         if (hit) {
             found = true;
-            return textureLod(colortex0, hitUV, 0.0).rgb * nextT + weight * fog;
+            return gfSceneHdrSample(colortex0, hitUV, 0.0).rgb * nextT + weight * fog;
         }
         prev = edge;
         T = nextT;

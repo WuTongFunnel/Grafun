@@ -1,4 +1,4 @@
-// Valid from composite2 output through composite9. RGB is camera-relative
+// Valid from composite1 MRT output through composite9. RGB is camera-relative
 // world position. A is positive view depth, zero for an absent layer.
 // Read exact texels to avoid blending across silhouettes.
 // Keep the unfogged color marker and its consumers in sync across passes.

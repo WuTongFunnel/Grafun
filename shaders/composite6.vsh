@@ -5,9 +5,15 @@
 #include "/lib/function.glsl"
 
 out vec2 texcoord;
+#ifdef TAA
+flat out vec2 gfFrameJitter;
+#endif
 
 void main() {
     calculateVertexCommon();
+#ifdef TAA
+    gfFrameJitter = djlitter;
+#endif
 	gl_Position = ftransform();
 	texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
 }

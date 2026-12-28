@@ -9,7 +9,6 @@ out vec2 texcoord;
 out vec4 glcolor;
 out vec3 normal;
 void main() {
-    calculateVertexCommon();
     // Block entities can arrive with their model transform baked into the vertex.
     // Recover camera-relative world space before applying the terrain bend.
     vec4 p = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);

@@ -29,7 +29,7 @@ void main() {
 
     float atSeaLevelNow = gfAtmosphereCameraPosition().y == MC_sealevel ? 1.0 : 0.0;
     vec3 up = normalize(-earth_core_position);
-    float sunCosZenith = clamp(dot(normalize(sun_world), up), -1.0, 1.0);
+    float sunCosZenith = clamp(dot(sun_world, up), -1.0, 1.0);
     float sunAngleNow = acos(sunCosZenith);
     gfLutAngles = gfSkyNadirLimits();
     float horizonNow = PI - gfLutAngles.x;
@@ -45,6 +45,7 @@ void main() {
     float heightThreshold = clamp(0.005 * heightNow, 5.0 / earth_factor, 100.0 / earth_factor);
 
     bool refresh =
+        texelFetch(colortex13, ivec2(GF_SKY_SCENE_SCALE_X, 0), 0).a != sunk ||
         texelFetch(colortex13, ivec2(6, 0), 0).a != float(SUN_BRIGHTNESS) ||
         texelFetch(colortex13, ivec2(7, 0), 0).a != float(MOONLIGHT_BRIGHTNESS) ||
         frameCounter <= 1 ||
@@ -58,22 +59,19 @@ void main() {
         abs(sunAngleNow - oldSunAngle) > sunThreshold ||
         abs(horizonNow - oldHorizon) > GF_SKYVIEW_HORIZON_THRESHOLD ||
         abs(heightNow - oldHeight) > heightThreshold;
+#if GF_GROUND_FOG_ENABLED != 0
+    // Track the steep twilight transition at the camera subpoint.
+    float fogDensityNow = gfGroundFogSolarDensity(sunCosZenith);
+    float oldFogDensity = texelFetch(colortex13, ivec2(GF_SKY_FOG_DENSITY_X, 0), 0).a;
+    refresh = refresh || abs(fogDensityNow - oldFogDensity) > 0.002;
+#endif
     // Used by all LUT texels but independent of their texture coordinates.
 #ifdef AIRGLOW
-    // Keep the baked and direct weights complementary across cache reuse.
-    refresh = refresh || gfDirectAirglowWeight(heightNow) != gfDirectAirglowWeight(oldHeight);
+    // Refresh on crossing the emission-shell boundary or on a settings change.
+    refresh = refresh || gfUseDirectAirglow(heightNow) != gfUseDirectAirglow(oldHeight) ||
+        texelFetch(colortex13, ivec2(GF_AIRGLOW_CACHE_X, 0), 0).a != gfAirglowCacheSetting;
 #endif
     gfSkyViewBasis(gfLutUp, gfLutForward, gfLutRight);
-#ifdef GF_STAR_SCATTERING
-    // Track the celestial frame in LUT coordinates, including travel at fixed time.
-    vec3 oldUp, oldForward;
-    for (int k = 0; k < 3; ++k) {
-        oldUp[k] = texelFetch(colortex13, ivec2(8+k, 0), 0).a;
-        oldForward[k] = texelFetch(colortex13, ivec2(11+k, 0), 0).a;
-    }
-    refresh = refresh || distance(oldUp, gfStarRotation * gfLutUp) > radians(0.1)
-                      || distance(oldForward, gfStarRotation * gfLutForward) > radians(0.1);
-#endif
 
     gfSkyRefresh = refresh ? 1 : 0;
     gfSkyMetadata = vec4(sunAngleNow, horizonNow, heightNow, atSeaLevelNow);

@@ -24,15 +24,28 @@ float gfBakedHeight(vec2 pos)
 
 #endif
 
+void gfBakedSurface(vec2 pos, out vec2 slope, out vec4 curvature)
+{
+    vec2 uv = gfWaveUV(pos);
+    vec2 n = textureLod(gfNormalMap, uv, 0.0).rg * gfWaterNormalScale + gfWaterNormalBias;
+    slope = -n * inversesqrt(max(1.0 - dot(n,n), 1e-8));
+    curvature = textureLod(gfCurvatureMap, uv, 0.0) * gfWaterCurvatureScale + gfWaterCurvatureBias;
+}
+
 vec2 gfBakedSlope(vec2 pos)
 {
-    vec2 n = textureLod(gfNormalMap, gfWaveUV(pos), 0.0).rg * gfWaterNormalScale + gfWaterNormalBias;
-    return -n * inversesqrt(max(1.0 - dot(n,n), 1e-8));
+    vec2 slope;
+    vec4 curvature;
+    gfBakedSurface(pos, slope, curvature);
+    return slope;
 }
 
 // (Hxx, Hxz, Hzz, broader Laplacian for volumetric focusing)
 vec4 gfBakedCurvature(vec2 pos)
 {
-    return textureLod(gfCurvatureMap, gfWaveUV(pos), 0.0) * gfWaterCurvatureScale + gfWaterCurvatureBias;
+    vec2 slope;
+    vec4 curvature;
+    gfBakedSurface(pos, slope, curvature);
+    return curvature;
 }
 #endif

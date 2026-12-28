@@ -13,6 +13,7 @@ in vec2 texcoord;
 in vec4 glcolor;
 in vec3 normal;
 flat in float isWater;
+flat in float gfIceTag;
 #ifdef TAA
 /* RENDERTARGETS: 3,4,5,8,6 */
 #else
@@ -41,7 +42,11 @@ encodedNormal = vec4(normal * 0.5 + 0.5, 1.0);
 	// colortex8.b: dedicated water marker, independent of glass/SSR alpha.
     alpha = vec4(color.a, 0.0, 0.0, 1.0);
     color.a = 1.0;
-    if (isWater > 0.5)
+    if (gfIceTag > 0.5) {
+        color = vec4(1.0);
+        alpha = vec4(1.0, 0.25, 0.0, 1.0);
+    }
+    else if (isWater > 0.5)
     {
 #if GF_WATER_RENDER_TYPE == 0
         color = vec4(1.0);

@@ -3,12 +3,14 @@
 
 // Iris selects the active shadow caster: sun during daytime, moon at night.
 // This is the same celestial position used to build shadowModelView.
+// Uniform inputs only. All surface and fog queries share this direction.
+vec3 gfActiveShadowLight = normalize(mat3(gbufferModelViewInverse) * normalize(shadowLightPosition));
 vec3 gfWaterActiveLightDirection()
 {
-    return normalize(mat3(gbufferModelViewInverse) * normalize(shadowLightPosition));
+    return gfActiveShadowLight;
 }
 
-// Air and water use the same shadowDistance half-width and radial XY warp.
+// Air and water use the same render-distance half-width and radial XY warp.
 // World positions are camera-relative after Grafun's spherical mapping.
 const float gfWaterShadowPixels = float(shadowMapResolution);
 
@@ -40,7 +42,7 @@ mat3 gfWaterShadowFrame(vec3 sun)
 
 // Symmetric orthographic Z bounds in blocks. Leave room for tall terrain
 // even on short shadow distances, without compressing Z into a tiny band.
-const float gfWaterZExtent = max(512.0, 2.0 * shadowDistance);
+#define gfWaterZExtent (max(512.0, 2.0 * far))
 
 float gfWaterClipZ(mat3 frame, vec3 p)
 {
@@ -51,17 +53,17 @@ float gfWaterClipZ(mat3 frame, vec3 p)
 // XY is in undistorted, snapped clip coordinates; Z is window depth.
 float gfWaterHeightDelta(vec3 light, vec2 dPlane, float dDepth)
 {
-    return dot(dPlane, vec2(-light.x, light.z)) * shadowDistance
+    return dot(dPlane, vec2(-light.x, light.z)) * far
          - dDepth * (2.0 * gfWaterZExtent) * light.y;
 }
 
 vec2 gfWaterShadowPlaneAt(mat3 frame, vec3 p, vec3 camera)
 {
     // Snap the light-space origin before warping, using the central texel pitch.
-    float pitch = (2.0 * shadowDistance / gfWaterShadowPixels) * (1.0 - gfShadowWarp);
+    float pitch = (2.0 * far / gfWaterShadowPixels) * (1.0 - gfShadowWarp);
     vec2 center = (mod(camera, 256.0) * frame).xy / pitch;
     vec2 offset = (fract(center + 0.5) - 0.5) * pitch;
-    return ((p * frame).xy + offset) / shadowDistance;
+    return ((p * frame).xy + offset) / far;
 }
 
 vec2 gfWaterShadowPlane(mat3 frame, vec3 p)

@@ -1,5 +1,8 @@
 #version 450 compatibility
+#define GF_FULL_SKY_RAYS
 #include "/lib/function.glsl"
+#define GF_PRE_OPAQUE_HIZ
+#include "/lib/16_ground_fog.glsl"
 
 // Preserve faint night radiance and camera altitudes beyond FP16 range.
 /*
@@ -7,7 +10,9 @@ const int colortex13Format = RGBA32F;
 */
 /* RENDERTARGETS: 13 */
 layout(location = 0) out vec4 atmosphericScattering;
+layout(rgba32f) uniform writeonly image2D gfLowAirView;
 layout(rgba32f) uniform writeonly image2D gfOceanView;
+// Ground fog is baked after the current-frame environment-light cache.
 flat in int gfSkyRefresh;
 flat in vec4 gfSkyMetadata;
 flat in float gfSkyMoonState;
@@ -61,21 +66,48 @@ void main()
         float halfChord = sqrt(max(0.0, 1.0 - dot(closest, closest)));
         vec3 n = normalize(closest - dir * halfChord);
         vec3 origin = earth_core_position + n * (MC_r + gfSeaEpsilon());
-        vec3 scatter = gfOceanScatter(origin, normalize(reflect(dir, n)));
-        imageStore(gfOceanView, xy - ivec2(0, GF_OCEAN_SIZE.y), vec4(scatter, 1.0));
+        vec3 reflected = normalize(reflect(dir, n));
+        vec3 oceanLow;
+        vec3 scatter = gfOceanScatter(origin, reflected, oceanLow);
+        vec3 fogTransmittance, fogScatter;
+#ifdef GF_GROUND_FOG_LUT
+        gfSkyLocalFogFactors(origin, reflected, scatter, false, false,
+                             fogTransmittance, fogScatter);
+#else
+        gfSkyLocalFogFactors(origin, reflected, scatter, false, true,
+                             fogTransmittance, fogScatter);
+#endif
+        scatter += fogScatter - oceanLow * (1.0 - fogTransmittance);
+        imageStore(gfOceanView, xy - ivec2(0, GF_OCEAN_SIZE.y),
+                   vec4(scatter, fogTransmittance.r));
     }
 
-    // Sky-View LUT: 32 midpoint samples with quadratic non-uniform spacing.
-    vec3 scattering = atmosphere(
-        vec3(0.0), dir, vec3(0.0),
-        1.0, 32, true
-    );
+    // Above the atmosphere, the scattering-only LUT has independent inner
+    // and outer limb rows. Keep dir unchanged for ocean and ground-fog LUTs.
+    vec3 scatterDir = dir;
+    vec3 lowAir = vec3(0.0);
+    vec3 scattering;
+    if (gfCameraRadius >= MC_ar) {
+        vec2 scatterUV = gfSpaceSkyScatteringBakeUV(xy, lutUV);
+        scatterDir = normalize(gfSkyMappedRay(scatterUV, gfLutAngles,
+                                              gfLutUp, gfLutForward, gfLutRight));
+        vec2 airHit = gfSpaceRaySphere(vec3(0.0), scatterDir, MC_ar);
+        vec2 solidHit = gfSpaceRaySphere(vec3(0.0), scatterDir, MC_r);
+        float startT = max(airHit.x, 0.0);
+        float endT = solidHit.x > 0.0 ? min(airHit.y, solidHit.x) : airHit.y;
+        scattering = vec3(0.0);
+        if (endT > startT)
+            scattering = Atomfog(vec3(0.0), scatterDir * startT, scatterDir * endT, 32, true, lowAir);
+    } else {
+        scattering = atmosphere(vec3(0.0), dir, vec3(0.0), 1.0, 32, true, lowAir);
+    }
 
 #ifdef AIRGLOW
-    float bakedWeight = 1.0 - gfDirectAirglowWeight(heightNow);
-    if (bakedWeight > 0.0)
-        scattering += bakedWeight * airglow(vec3(0.0), dir);
+    if (!gfUseDirectAirglow(heightNow))
+        scattering += airglow(vec3(0.0), scatterDir);
 #endif
+
+    imageStore(gfLowAirView, xy, vec4(lowAir, 1.0));
 
     float metadata = 1.0;
     if (xy.y == 0)
@@ -88,9 +120,11 @@ void main()
         else if (xy.x == 5) metadata = gfSkyMetadata.w;
         else if (xy.x == 6) metadata = float(SUN_BRIGHTNESS);
         else if (xy.x == 7) metadata = float(MOONLIGHT_BRIGHTNESS);
-#ifdef GF_STAR_SCATTERING
-        else if (xy.x < 11) metadata = (gfStarRotation * gfLutUp)[xy.x - 8];
-        else if (xy.x < 14) metadata = (gfStarRotation * gfLutForward)[xy.x - 11];
+        else if (xy.x == GF_SKY_SCENE_SCALE_X) metadata = sunk;
+        else if (xy.x == GF_SKY_FOG_REFRESH_FRAME_X) metadata = float(frameCounter);
+        else if (xy.x == GF_SKY_FOG_DENSITY_X) metadata = gfGroundFogSolarDensity(cos(sunAngleNow));
+#ifdef AIRGLOW
+        else if (xy.x == GF_AIRGLOW_CACHE_X) metadata = gfAirglowCacheSetting;
 #endif
     }
     atmosphericScattering = vec4(scattering, metadata);

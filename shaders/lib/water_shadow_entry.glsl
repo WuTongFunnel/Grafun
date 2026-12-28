@@ -1,12 +1,17 @@
 // Optical metadata only. Keep the measured water level and optical path
 // unbiased. Occlusion is evaluated separately by the shadow query.
+#include "/lib/shadow_presence.glsl"
 bool gfWaterShadowMarker(vec2 uv, out vec4 caster, out float entry)
 {
+    caster = vec4(0.0);
+    entry = 1.0;
+    // Water depth, absorption and caustics are independent of the glass bit.
+    if (!gfHasWaterShadowCaster()) return false;
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0))))
         return false;
-    ivec2 pixel = ivec2(uv * vec2(textureSize(shadowtex0, 0)));
+    ivec2 pixel = ivec2(uv * float(shadowMapResolution));
     entry = texelFetch(shadowtex0, pixel, 0).r;
-    if (entry >= texelFetch(shadowtex1, pixel, 0).r) return false;
+    if (entry >= 1.0 || entry >= texelFetch(shadowtex1, pixel, 0).r) return false;
     caster = texelFetch(shadowcolor0, pixel, 0);
     return caster.a > 0.75;
 }

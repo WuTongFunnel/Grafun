@@ -6,19 +6,19 @@ in vec4 glcolor;
 in vec3 normal;
 
 #ifdef TAA
-/* RENDERTARGETS: 0,1,2,3,6 */
+/* RENDERTARGETS: 0,9,1,2,3,6 */
 #else
-/* RENDERTARGETS: 0,1,2,3 */
+/* RENDERTARGETS: 0,9,1,2,3 */
 #endif
 layout(location = 0) out vec4 color;
-layout(location = 1) out vec4 lightmapData;
-layout(location = 2) out vec4 encodedNormal;
-layout(location = 3) out vec4 watercolor;
+layout(location = 2) out vec4 lightmapData;
+layout(location = 3) out vec4 encodedNormal;
+layout(location = 4) out vec4 watercolor;
 #ifdef TAA
-layout(location = 4) out vec4 prevJitter3D;
+layout(location = 5) out vec4 prevJitter3D;
 #endif
 
-void main()
+void gfSceneColorMain()
 {
     // Store the interpolated 3D value at this fragment (texcoord); no offset.
 #ifdef TAA
@@ -35,4 +35,11 @@ void main()
     prevJitter3D = vec4(preJitterPosition, 3.0);
 #endif
     // Native opaque draws AFTER DH: never reject here using stale native depth.
+}
+
+// Separate signed alpha from packed HDR RGB.
+layout(location = 1) out vec4 gfSceneAlphaOut;
+void main() {
+    gfSceneColorMain();
+    gfSceneAlphaOut = vec4(color.a, 0.0, 0.0, color.a);
 }

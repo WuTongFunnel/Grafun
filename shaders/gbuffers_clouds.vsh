@@ -9,7 +9,6 @@ out vec2 texcoord;
 out vec4 glcolor;
 out vec3 normal;
 void main() {
-    calculateVertexCommon();
 vec4 p = gbufferModelViewInverse * (gl_ModelViewMatrix * gl_Vertex);
     vec4 fp = spherical_mapping(p);
     gl_Position = gbufferProjection * (gbufferModelView * fp);

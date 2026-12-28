@@ -3,6 +3,8 @@
 
 // Generated modular include list. Include this file once from the shader stage.
 #include "/lib/09_vertex_common.glsl"
+#include "/lib/ice_material.glsl"
+#include "/lib/extended_hdr.glsl"
 #include "/lib/11_TAA.glsl"
 #include "/lib/01_shadows.glsl"
 #include "/lib/02_coordinates_and_lighting_globals.glsl"

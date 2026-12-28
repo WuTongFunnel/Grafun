@@ -30,13 +30,13 @@ void gfCaptureVoxelFace()
     if (n[axis] > 0.0) cell[axis] -= 1;
     if (!gfGridContains(cell)) return;
 
-    vec2 uv0 = min(gfCasterTex[0], min(gfCasterTex[1], gfCasterTex[2]));
-    vec2 uv1 = max(gfCasterTex[0], max(gfCasterTex[1], gfCasterTex[2]));
+    vec2 uv0 = min(GF_CAPTURE_UV(0), min(GF_CAPTURE_UV(1), GF_CAPTURE_UV(2)));
+    vec2 uv1 = max(GF_CAPTURE_UV(0), max(GF_CAPTURE_UV(1), GF_CAPTURE_UV(2)));
     vec2 pixels = (uv1 - uv0) * vec2(textureSize(gtexture, 0));
     float lod = floor(log2(max(1.0, min(pixels.x, pixels.y) + 0.25)));
     vec4 texel = textureLod(gtexture, (uv0 + uv1) * 0.5, lod);
     if (texel.a < 0.25) return;
-    vec3 tint = (gfCasterColor[0].rgb + gfCasterColor[1].rgb + gfCasterColor[2].rgb) / 3.0;
+    vec3 tint = (GF_CAPTURE_TINT(0).rgb + GF_CAPTURE_TINT(1).rgb + GF_CAPTURE_TINT(2).rgb) / 3.0;
     float lm = (gfVoxelBlockLight[0] + gfVoxelBlockLight[1] + gfVoxelBlockLight[2]) / 3.0;
     uint blockLevel = uint(round(clamp(lm, 0.0, 1.0) * 15.0));
     // RGB888 + 4-bit block light. Reserve zero for a missing face.

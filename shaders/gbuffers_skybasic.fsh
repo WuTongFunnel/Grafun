@@ -8,16 +8,17 @@ in vec2 texcoord;
 in vec4 glcolor;
 
 #ifdef TAA
-/* RENDERTARGETS: 0,3,6 */
+/* RENDERTARGETS: 0,9,3,6 */
 #else
-/* RENDERTARGETS: 0,3 */
+/* RENDERTARGETS: 0,9,3 */
 #endif
 layout(location = 0) out vec4 color;
-layout(location = 1) out vec4 watercolor;
+layout(location = 2) out vec4 watercolor;
 #ifdef TAA
-layout(location = 2) out vec4 prevJitter3D;
+layout(location = 3) out vec4 prevJitter3D;
 #endif
-void main() {
+void gfSceneColorMain() {
+    if (renderStage != MC_RENDER_STAGE_RAIN_SNOW) discard;
     // Store the interpolated 3D value at this fragment (texcoord); no offset.
 #ifdef TAA
     vec3 preJitterPosition = gfSamplePreJitter3D();
@@ -35,4 +36,11 @@ void main() {
         prevJitter3D = vec4(preJitterPosition, 1.0);
 #endif
 	}
+}
+
+// Separate signed alpha from packed HDR RGB.
+layout(location = 1) out vec4 gfSceneAlphaOut;
+void main() {
+    gfSceneColorMain();
+    gfSceneAlphaOut = vec4(color.a, 0.0, 0.0, color.a);
 }

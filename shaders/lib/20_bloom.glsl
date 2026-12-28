@@ -28,12 +28,19 @@ vec3 gfBloomTent9(sampler2D src, vec2 uv, int divisor) {
     vec2 size = vec2(textureSize(src, 0));
     vec2 extent = max(floor(size / float(divisor)), vec2(1.0));
     vec2 p = uv * (size / float(divisor));
-    vec3 total = vec3(0.0);
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            float w = float((2 - abs(x)) * (2 - abs(y)));
-            total += w * gfBloomTap(src, p + vec2(x, y), extent, 1.0 / size);
-        }
-    }
-    return total / 16.0;
+    // Expanding the 1:2:1 tent at fractional phase f gives four texel
+    // weights (1-f, 2-f, 1+f, f)/4. Pair each side in the linear sampler.
+    vec2 f = fract(p - 0.5);
+    vec2 base = p - f;
+    vec2 left = 3.0 - 2.0*f;
+    vec2 right = 1.0 + 2.0*f;
+    vec2 lo = base - (1.0-f)/left;
+    vec2 hi = base + 1.0 + f/right;
+    vec2 invSize = 1.0 / size;
+    vec3 c00 = gfBloomTap(src, lo, extent, invSize);
+    vec3 c10 = gfBloomTap(src, vec2(hi.x,lo.y), extent, invSize);
+    vec3 c01 = gfBloomTap(src, vec2(lo.x,hi.y), extent, invSize);
+    vec3 c11 = gfBloomTap(src, hi, extent, invSize);
+    vec2 w = right * 0.25;
+    return mix(mix(c00,c10,w.x), mix(c01,c11,w.x), w.y);
 }

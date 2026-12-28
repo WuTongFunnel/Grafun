@@ -48,32 +48,43 @@ vec3 gfFitCasterPlane(vec3 delta, vec3 dx, vec3 dy, inout float depthError)
 #endif
 
 // Both shadow projections supply Ps - P in their own orthonormal light frame.
-// Surfaces test equivalence. A point in free space sees light unless the
-// intersection lies between the point and the end of the light segment.
+// Surface receivers use the signed light-facing side; free-space points also
+// bound the blocker to the finite light segment.
 bool gfPlaneVisible(vec3 delta, vec3 n, GfShadowReceiver receiver,
                     float depthError, bool fitted, float maxDistance)
 {
     bool parallel = abs(n.z) <= 1e-6 * length(n);
-    // Volume samples have no receiver plane. The lens may supply a virtual one.
+    // A free-space sample has no receiver plane. Keep the finite light-ray
+    // segment test when its normal is zero (the usual gfPointReceiver).
+    // A real surface parallel to the light rays cannot be crossed, so it
+    // must not be classified as an occluder.
     if (!receiver.surface && parallel)
         return delta.z <= depthError || delta.z >= maxDistance;
-    if (parallel)
-        return length(delta) < depthError + length(receiver.cameraError);
+    if (parallel) return true;
 
     float normalError = fitted ? 0.0 : dot(abs(n * delta), vec3(1.0 / 2048.0));
-    float tolerance = abs(n.z) * depthError + abs(dot(n, receiver.cameraError)) + normalError;
+#if GF_SHADOW_BIAS_TYPE == 2
+    float cameraTolerance = receiver.planeError.x;
+#else
+    float cameraTolerance = abs(dot(n, receiver.cameraError));
+#endif
+    float tolerance = abs(n.z) * depthError + cameraTolerance + normalError;
 #if GF_SHADOW_BIAS_TYPE == 2
     // Phit = Ps + t L. A blocker toward the light has negative t in RPDB.
-    float t = gfRpdbHitOffset(n, delta);
-    float distanceTolerance = tolerance / abs(n.z);
-    if (!receiver.surface) return -t <= distanceTolerance || -t >= maxDistance;
-    return abs(t) < distanceTolerance;
+    // Algebraically equivalent to the signed intersection test, without
+    // two per-tap divisions and with stable behavior at grazing angles.
+    float forward = dot(n, delta) * sign(n.z);
+    if (!receiver.surface) return forward <= tolerance || forward >= maxDistance * abs(n.z);
+    return forward <= tolerance;
 #else
     // Phit = P + t L. Scale by |N.L| to avoid division and keep the sign
     // invariant under flipping the caster normal.
     float projected = dot(n, delta);
-    if (receiver.surface) return abs(projected) < tolerance;
     float forward = projected * sign(n.z);
+    // A caster on the light-facing side blocks; one behind the receiver
+    // must remain visible. The absolute-distance test incorrectly shadowed
+    // both sides of the caster plane.
+    if (receiver.surface) return forward <= tolerance;
     return forward <= tolerance || forward >= maxDistance * abs(n.z);
 #endif
 }

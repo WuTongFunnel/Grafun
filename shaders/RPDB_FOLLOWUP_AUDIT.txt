@@ -1,0 +1,8 @@
+Grafun 1122.2 RPDB follow-up correction
+
+1) Surface RPDB uses the signed receiver-plane hit test: t >= -distanceTolerance.
+   A caster in front of the receiver (t < -tol) blocks; a caster behind it (t >= -tol) is visible.
+2) Free-space/point receivers with a zero normal retain the finite light-segment test
+   (delta.z <= depthError || delta.z >= maxDistance). Do not use unconditional parallel=true
+   for these receivers; that would make point-shadow queries always visible in RPDB/CPDB.
+3) This is a source-level correction only. Iris compilation and Minecraft GPU timing still require in-game validation.

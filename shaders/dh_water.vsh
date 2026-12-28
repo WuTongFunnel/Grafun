@@ -14,7 +14,6 @@ flat out float isWater;
 
 void main()
 {
-    calculateVertexCommon();
     vec4 playerPos = gl_Vertex;
 
 #if defined(DISTANT_HORIZONS) && GF_WATER_RENDER_TYPE == 0 && defined(GF_WATER_HEIGHT_OFFSET)

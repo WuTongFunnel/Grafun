@@ -2,7 +2,8 @@ vec3 moon(vec3 pixel_world, vec3 color)
 {
     // 球心和观察点关系由顶点阶段计算，视线求交仍逐像素进行。
     vec3 moon_core = gfMoonCore;
-    vec3 d = normalize(pixel_world);
+    // Callers pass a unit world direction; reuse it without a second normalize.
+    vec3 d = pixel_world;
     vec3 C = moon_core;
 
     // ========== 球体求交 ==========
@@ -101,7 +102,8 @@ vec3 moon(vec3 pixel_world, vec3 color)
 
     float ghg = -0.35;
     float cosg = cos(g);
-    float P_hg = (1.0 - ghg * ghg) / pow(1.0 + ghg * ghg - 2.0 * ghg * cosg, 1.5);
+    float phaseBase = 1.0 + ghg * ghg - 2.0 * ghg * cosg;
+    float P_hg = (1.0 - ghg * ghg) / (phaseBase * sqrt(phaseBase));
 
     float denom = max(NdotL + NdotV, 1e-6);
     vec3 hapke = moon_albedo / (4.0 * PI) * (NdotL / denom) * (P_hg + B);

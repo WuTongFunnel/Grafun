@@ -8,11 +8,14 @@ const bool colortex1Clear = false;
 out vec2 lmcoord;
 out vec2 texcoord;
 attribute vec2 mc_midTexCoord;
+attribute vec4 mc_Entity;
+flat out float gfPlantSunTag;
 flat out vec4 gfTerrainUvRect;
 out vec4 glcolor;
 out vec3 normal;
 void main() {
-    calculateVertexCommon();
+    int gfBlockId = int(mc_Entity.x + 0.5);
+    gfPlantSunTag = gfBlockId == 10001 ? 2.0 : (gfBlockId == 10002 ? 3.0 : 1.0);
 	vec4 p= gl_Vertex;
 vec4 fp=spherical_mapping(p);
  vec4 viewPos = gbufferModelView * fp;
