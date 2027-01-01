@@ -72,3 +72,10 @@ Grafun 可以分别调整局部雾和空气雾的采样精度。拍摄这样的�
 这两项功能可能增加显卡负载，也可能出现渲染或兼容性问题。建议一次开启一项。若帧率下降，可以先减少追踪光线数量、缩短追踪距离或降低云层步进精度。
 
 遇到问题时，欢迎在 [Issues](https://github.com/WuTongFunnel/Grafun/issues) 附上游戏版本、Iris 版本、显卡型号、光影设置和截图。
+## 许可证 / License
+
+Grafun 的原创源码采用 [MIT License](LICENSE)，Copyright (c) 2026-2027 WuTongFunnel。
+
+第三方代码及组件保留各自的版权和许可证声明。例如 AgX GLSL 实现的授权见 [AGX_LICENSE.txt](shaders/lib/AGX_LICENSE.txt)。第三方贴图、图像、光谱测量数据及其他外部素材不因本仓库的 MIT 授权而改变其原有授权条件；请遵循素材原作者的授权与署名要求，未明确授权的素材不得视为 MIT 授权。
+
+The MIT license applies to Grafun's original source code. Third-party code, textures, images and datasets remain subject to their respective licenses and attribution requirements. No additional rights are granted for third-party materials of unverified provenance.
